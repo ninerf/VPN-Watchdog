@@ -1,0 +1,12 @@
+# Build output and compiled binaries (build with build.ps1)
+app/
+bin/
+obj/
+*.exe
+*.pdb
+*.dll
+
+# Local runtime data and logs
+data/
+logs/
+*.log

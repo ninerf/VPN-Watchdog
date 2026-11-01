@@ -1,0 +1,15 @@
+{
+  "Pause15Persists": true,
+  "ResumeClearsPause": true,
+  "Pause60Persists": true,
+  "ExitStopsWatchdog": true,
+  "StartupShortcutLaunches": true,
+  "PauseSurvivesWatchdogRestart": true,
+  "SingleInstanceEnforced": true,
+  "StartupRemovalWorks": true,
+  "StartupAdditionWorks": true,
+  "UninstallRemovesAppAndStartup": true,
+  "KeepLogsWorks": true,
+  "ReinstallStartsWatchdog": true,
+  "FinalStartupPresent": true
+}
