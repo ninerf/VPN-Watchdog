@@ -33,7 +33,9 @@ namespace VpnWatchdog
         public int BetterNodeMinImprovementPct = 40;
         public int BetterNodeMinDeltaMs = 150;
         public int MaxHealthyDelayMs = 4500;
+        public bool AutoBgProbe = false;
         public int BgProbeIntervalSec = 1800;
+        public int DisconnectConfirmChecks = 4;
         public string TestUrl = "http://www.gstatic.com/generate_204";
         public bool AutoDiscoverProfiles = true;
         public string Presets = "direct,fragment-fast,fragment-deep,fragment-padding,doh-fragment";
@@ -156,7 +158,9 @@ namespace VpnWatchdog
                     else if (EqualsCi(key, "BetterNodeMinImprovementPct")) BetterNodeMinImprovementPct = Clamp(ParseInt(val, BetterNodeMinImprovementPct), 5, 95);
                     else if (EqualsCi(key, "BetterNodeMinDeltaMs")) BetterNodeMinDeltaMs = Clamp(ParseInt(val, BetterNodeMinDeltaMs), 10, 5000);
                     else if (EqualsCi(key, "MaxHealthyDelayMs")) MaxHealthyDelayMs = Clamp(ParseInt(val, MaxHealthyDelayMs), 200, 15000);
+                    else if (EqualsCi(key, "AutoBgProbe")) AutoBgProbe = ParseBool(val, AutoBgProbe);
                     else if (EqualsCi(key, "BgProbeIntervalSec")) BgProbeIntervalSec = Clamp(ParseInt(val, BgProbeIntervalSec), 60, 86400);
+                    else if (EqualsCi(key, "DisconnectConfirmChecks")) DisconnectConfirmChecks = Clamp(ParseInt(val, DisconnectConfirmChecks), 1, 20);
                     else if (EqualsCi(key, "TestUrl") && ValidHttpUrl(val)) TestUrl = val;
                     else if (EqualsCi(key, "AutoDiscoverProfiles")) AutoDiscoverProfiles = ParseBool(val, AutoDiscoverProfiles);
                     else if (EqualsCi(key, "Presets") && val.Length > 0) Presets = val;
@@ -245,7 +249,9 @@ namespace VpnWatchdog
             sb.AppendLine("BetterNodeMinImprovementPct=" + BetterNodeMinImprovementPct.ToString(CultureInfo.InvariantCulture));
             sb.AppendLine("BetterNodeMinDeltaMs=" + BetterNodeMinDeltaMs.ToString(CultureInfo.InvariantCulture));
             sb.AppendLine("MaxHealthyDelayMs=" + MaxHealthyDelayMs.ToString(CultureInfo.InvariantCulture));
+            sb.AppendLine("AutoBgProbe=" + (AutoBgProbe ? "1" : "0"));
             sb.AppendLine("BgProbeIntervalSec=" + BgProbeIntervalSec.ToString(CultureInfo.InvariantCulture));
+            sb.AppendLine("DisconnectConfirmChecks=" + DisconnectConfirmChecks.ToString(CultureInfo.InvariantCulture));
             sb.AppendLine("TestUrl=" + TestUrl);
             sb.AppendLine("AutoDiscoverProfiles=" + (AutoDiscoverProfiles ? "1" : "0"));
             sb.AppendLine("Presets=" + Presets);

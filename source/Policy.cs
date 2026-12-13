@@ -329,7 +329,8 @@ namespace VpnWatchdog
                         return new Decision("Starting Hiddify", Operation.HiddifyStartApp, persistent && Notice(now));
                     return new Decision("Hiddify GUI disconnected", Operation.None, persistent && Notice(now));
                 }
-                if (ConsecutiveNodeFails < 2)
+                int needed = s.AppRunning ? cfg.DisconnectConfirmChecks : 2;
+                if (ConsecutiveNodeFails < needed)
                 {
                     nextAction = now + cfg.ConfirmDelaySec;
                     return new Decision("Confirming Hiddify disconnected", Operation.None, persistent && Notice(now));

@@ -388,9 +388,34 @@ class PolicyTests
             p = new Policy();
             Snapshot guiOff = HidState(Tunnel.Disconnected, false, -1, false, "");
             Decision dDisc1 = p.Evaluate(guiOff, 0, hcfg);
-            Check(dDisc1.Operation == Operation.None && dDisc1.Status == "Confirming Hiddify disconnected", "disconnected Hiddify confirms once before failover");
-            Decision dDisc2 = p.Evaluate(guiOff, 2, hcfg);
-            Check(dDisc2.Operation == Operation.HiddifySwitchSub, "disconnected Hiddify escalates directly to managed failover/sub switch");
+            Check(dDisc1.Operation == Operation.None && dDisc1.Status == "Confirming Hiddify disconnected", "disconnected Hiddify with AppRunning waits confirm 1/4");
+            Check(p.Evaluate(guiOff, 2, hcfg).Operation == Operation.None, "disconnected Hiddify with AppRunning waits confirm 2/4");
+            Check(p.Evaluate(guiOff, 4, hcfg).Operation == Operation.None, "disconnected Hiddify with AppRunning waits confirm 3/4");
+            Decision dDisc4 = p.Evaluate(guiOff, 6, hcfg);
+            Check(dDisc4.Operation == Operation.HiddifySwitchSub, "disconnected Hiddify escalates on 4th confirmation when AppRunning");
+
+            Policy pNoApp = new Policy();
+            Snapshot noAppOff = HidState(Tunnel.Disconnected, false, -1, false, "");
+            noAppOff.AppRunning = false;
+            Check(pNoApp.Evaluate(noAppOff, 0, hcfg).Operation == Operation.None, "disconnected Hiddify without AppRunning confirms once");
+            Check(pNoApp.Evaluate(noAppOff, 2, hcfg).Operation == Operation.HiddifySwitchSub, "disconnected Hiddify without AppRunning escalates on 2nd confirmation");
+
+            WatchdogConfig safeDefaults = new WatchdogConfig();
+            Check(!safeDefaults.AutoBgProbe && safeDefaults.DisconnectConfirmChecks == 4, "safe defaults disable AutoBgProbe and set DisconnectConfirmChecks=4");
+            WatchdogConfig safeParsed = WatchdogConfig.Parse("[hiddify]\nAutoBgProbe=1\nDisconnectConfirmChecks=6\n");
+            WatchdogConfig safeRe = WatchdogConfig.Parse(safeParsed.SerializeIni());
+            Check(safeRe.AutoBgProbe && safeRe.DisconnectConfirmChecks == 6, "config round-trips AutoBgProbe and DisconnectConfirmChecks");
+
+            string[] probeUrls = HiddifyClient.BuildProbeUrls("http://www.gstatic.com/generate_204");
+            Check(probeUrls.Length == 3 && probeUrls[0] == "http://www.gstatic.com/generate_204" && probeUrls[1] == "http://cp.cloudflare.com/generate_204", "BuildProbeUrls adds fallback URLs");
+            string[] dedupUrls = HiddifyClient.BuildProbeUrls("http://cp.cloudflare.com/generate_204");
+            Check(dedupUrls.Length == 2, "BuildProbeUrls deduplicates fallback URL if already primary");
+
+            string mergedOverride = HiddifyClient.MergeProxyOverride("<local>;127.0.0.1", "omniroute.localhost;omniroute.local;127.0.0.1");
+            Check(mergedOverride == "<local>;127.0.0.1;omniroute.localhost;omniroute.local", "MergeProxyOverride preserves custom hosts without duplicating");
+
+            ClashProxiesState rotState = HiddifyClient.ParseClashProxiesJson("{\"proxies\":{\"select\":{\"type\":\"Selector\",\"now\":\"balance\",\"all\":[\"balance\",\"pan3\"]},\"balance\":{\"type\":\"Balancer\",\"now\":\"pan3\"},\"pan3\":{\"type\":\"VLESS\",\"history\":[{\"delay\":110}]}}}");
+            Check(rotState.Ok && rotState.RotatingGroupActive && rotState.RotatingGroupCurrentNode == "pan3", "ParseClashProxiesJson extracts RotatingGroupCurrentNode");
 
             WatchdogConfig guiOnlyCfg = new WatchdogConfig { HiddifyControl = HiddifyControlMode.Gui };
             Decision dGuiOnly = new Policy().Evaluate(guiOff, 0, guiOnlyCfg);

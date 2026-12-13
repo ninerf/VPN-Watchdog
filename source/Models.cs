@@ -120,6 +120,7 @@ namespace VpnWatchdog
     {
         public bool Ok;
         public string SelectNow = "";
+        public string RotatingGroupCurrentNode = "";
         public bool RotatingGroupActive;
         public readonly List<ClashNodeInfo> Nodes = new List<ClashNodeInfo>();
     }

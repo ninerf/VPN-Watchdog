@@ -278,7 +278,10 @@ namespace VpnWatchdog
             CancellationToken cancel,
             bool refreshSubsFirst = false,
             int activeProxyPort = 0,
-            string subsCacheDir = null)
+            string subsCacheDir = null,
+            bool stopOnFirstHealthy = false,
+            string preferredProfileId = null,
+            string preferredPresetName = null)
         {
             List<HiddifyCandidateResult> results = new List<HiddifyCandidateResult>();
             if (string.IsNullOrEmpty(hiddifyInstallDir) || cfg == null) return results;
@@ -289,20 +292,46 @@ namespace VpnWatchdog
                 RefreshAllSubscriptions(hiddifyInstallDir, hiddifyDataDir, cfg, subsCacheDir, activeProxyPort, log, cancel);
 
             List<HiddifyProfileInfo> profiles = DiscoverProfiles(hiddifyDataDir, hiddifyInstallDir, cfg, subsCacheDir);
+            if (!string.IsNullOrEmpty(preferredProfileId))
+            {
+                int prefIdx = profiles.FindIndex(p => string.Equals(p.Id, preferredProfileId, StringComparison.OrdinalIgnoreCase));
+                if (prefIdx > 0)
+                {
+                    HiddifyProfileInfo prefProf = profiles[prefIdx];
+                    profiles.RemoveAt(prefIdx);
+                    profiles.Insert(0, prefProf);
+                }
+            }
+
+            List<HiddifyPreset> orderedPresets = new List<HiddifyPreset>();
+            if (!string.IsNullOrEmpty(preferredPresetName))
+            {
+                foreach (HiddifyPreset p in AllPresets)
+                {
+                    if (cfg.PresetEnabled(p.Name) && string.Equals(p.Name, preferredPresetName, StringComparison.OrdinalIgnoreCase))
+                        orderedPresets.Add(p);
+                }
+            }
+            foreach (HiddifyPreset p in AllPresets)
+            {
+                if (cfg.PresetEnabled(p.Name) && !orderedPresets.Contains(p))
+                    orderedPresets.Add(p);
+            }
+
             int nextPort = 22410;
+            bool foundHealthy = false;
 
             foreach (HiddifyProfileInfo prof in profiles)
             {
-                if (cancel.IsCancellationRequested) break;
+                if (cancel.IsCancellationRequested || foundHealthy) break;
                 string configTarget = !string.IsNullOrEmpty(prof.ConfigPath) && File.Exists(prof.ConfigPath)
                     ? prof.ConfigPath
                     : prof.Url;
                 if (string.IsNullOrEmpty(configTarget)) continue;
 
-                foreach (HiddifyPreset preset in AllPresets)
+                foreach (HiddifyPreset preset in orderedPresets)
                 {
                     if (cancel.IsCancellationRequested) break;
-                    if (!cfg.PresetEnabled(preset.Name)) continue;
 
                     HiddifyCandidateResult r = ProbeOneCandidate(coreExe, prof, configTarget, preset, cfg, ref nextPort, cancel);
                     results.Add(r);
@@ -311,6 +340,11 @@ namespace VpnWatchdog
                         log.Write(r.Score < int.MaxValue
                             ? "Probe ok: profile=" + prof.Id + " preset=" + preset.Name + " delayMs=" + r.DelayMs + " nodes=" + r.WorkingNodes
                             : "Probe failed: profile=" + prof.Id + " preset=" + preset.Name);
+                    }
+                    if (stopOnFirstHealthy && r.Score < int.MaxValue)
+                    {
+                        foundHealthy = true;
+                        break;
                     }
                 }
             }
@@ -457,38 +491,43 @@ namespace VpnWatchdog
                     if (!proxies.Ok || proxies.Nodes.Count == 0) return res;
 
                     int limit = Math.Min(proxies.Nodes.Count, 8);
-                    Task<int>[] delayTasks = new Task<int>[limit];
-                    for (int i = 0; i < limit; i++)
-                    {
-                        string nodeName = proxies.Nodes[i].Name;
-                        delayTasks[i] = Task.Run(() =>
-                            cancel.IsCancellationRequested
-                                ? -1
-                                : HiddifyClient.TestNodeDelay("127.0.0.1", clashPort, secret, nodeName, cfg.TestUrl, 2500));
-                    }
-                    Task.WaitAll(delayTasks, 4500);
-
                     string bestNode = "";
                     int bestDelay = int.MaxValue;
                     int working = 0;
-                    for (int i = 0; i < limit; i++)
+                    for (int offset = 0; offset < limit && !cancel.IsCancellationRequested; offset += 2)
                     {
-                        int d = delayTasks[i].IsCompleted ? delayTasks[i].Result : -1;
-                        if (d > 0 && d <= cfg.MaxHealthyDelayMs)
+                        int count = Math.Min(2, limit - offset);
+                        Task<int>[] delayTasks = new Task<int>[count];
+                        for (int j = 0; j < count; j++)
                         {
-                            working++;
-                            if (d < bestDelay)
+                            string nodeName = proxies.Nodes[offset + j].Name;
+                            delayTasks[j] = Task.Run(() =>
+                                cancel.IsCancellationRequested
+                                    ? -1
+                                    : HiddifyClient.TestNodeDelay("127.0.0.1", clashPort, secret, nodeName, cfg.TestUrl, 2500));
+                        }
+                        Task.WaitAll(delayTasks, 3500);
+
+                        for (int j = 0; j < count; j++)
+                        {
+                            int d = delayTasks[j].IsCompleted ? delayTasks[j].Result : -1;
+                            if (d > 0 && d <= cfg.MaxHealthyDelayMs)
                             {
-                                bestDelay = d;
-                                bestNode = proxies.Nodes[i].Name;
+                                working++;
+                                if (d < bestDelay)
+                                {
+                                    bestDelay = d;
+                                    bestNode = proxies.Nodes[offset + j].Name;
+                                }
                             }
                         }
+                        if (working >= 2 && bestDelay <= 500) break;
                     }
 
                     if (working > 0 && !string.IsNullOrEmpty(bestNode))
                     {
                         HiddifyClient.SelectOutbound("127.0.0.1", clashPort, secret, "select", bestNode, 2000);
-                        int e2e = HiddifyClient.ProbeViaProxy("127.0.0.1", mixedPort, cfg.TestUrl, 4000);
+                        int e2e = HiddifyClient.ProbeViaProxyWithFallback("127.0.0.1", mixedPort, cfg.TestUrl, 4500);
                         if (e2e > 0)
                         {
                             res.BestNode = bestNode;

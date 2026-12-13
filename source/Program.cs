@@ -351,7 +351,7 @@ namespace VpnWatchdog
         string lastObservedCity = "";
         string persistedCity = "";
         double nextProbe;
-        double lastBgProbeAt = -10000;
+        double lastBgProbeAt;
         DateTime pauseUtc = DateTime.MinValue;
 
         double Now { get { return clock.Elapsed.TotalSeconds; } }
@@ -441,6 +441,7 @@ namespace VpnWatchdog
             }
 
             log.Write("Watchdog started; activeVpn=" + cfg.ActiveVpn + "; claudeGuard=" + (cfg.ClaudeGuardEnabled ? "on" : "off"));
+            lastBgProbeAt = Now;
             Schedule();
         }
 
@@ -499,7 +500,7 @@ namespace VpnWatchdog
             cfg.Save(iniPath);
             RefreshMenuChecks();
             log.Write("Manual switch to best Hiddify subscription requested");
-            await SwitchHiddifyToBestSub(true);
+            await SwitchHiddifyToBestSub(true, false);
             nextProbe = 0;
             Schedule();
         }
@@ -732,8 +733,8 @@ namespace VpnWatchdog
 
                 if (d.Operation == Operation.None)
                 {
-                    if (snap.IsProtected && active == VpnBackendKind.Hiddify && !probingBg &&
-                        (Now - lastBgProbeAt >= cfg.BgProbeIntervalSec))
+                    if (snap.IsProtected && active == VpnBackendKind.Hiddify && cfg.AutoBgProbe && !probingBg &&
+                        cfg.BgProbeIntervalSec >= 60 && (Now - lastBgProbeAt >= cfg.BgProbeIntervalSec))
                     {
                         StartBackgroundProbe(false);
                     }
@@ -794,7 +795,7 @@ namespace VpnWatchdog
                 else if (d.Operation == Operation.HiddifySwitchSub)
                 {
                     policy.Issued(Now, d.Operation);
-                    await SwitchHiddifyToBestSub(true);
+                    await SwitchHiddifyToBestSub(true, true);
                 }
             }
             catch
@@ -821,14 +822,23 @@ namespace VpnWatchdog
             return 0;
         }
 
-        async Task SwitchHiddifyToBestSub(bool forceRefresh)
+        async Task SwitchHiddifyToBestSub(bool forceRefresh, bool fastEmergency = false)
         {
+            if (fastEmergency && cfg.HiddifyControl == HiddifyControlMode.Auto &&
+                await Task.Run(() => hiddify.IsGuiHealthy(cfg)))
+            {
+                log.Write("Hiddify GUI already recovered; skipped managed failover");
+                return;
+            }
+
             string subsDir = HiddifyOptimizer.SubsCacheDir(dataDir);
             int activeProxy = CurrentProxyPort();
+            string prefProf = (rankedCandidates.Count > 0 && rankedCandidates[0].Score < int.MaxValue) ? rankedCandidates[0].ProfileId : null;
+            string prefPreset = (rankedCandidates.Count > 0 && rankedCandidates[0].Score < int.MaxValue) ? rankedCandidates[0].PresetName : null;
             if (forceRefresh || rankedCandidates.Count == 0 || rankedCandidates[0].Score == int.MaxValue)
             {
                 List<HiddifyCandidateResult> fresh = await Task.Run(() =>
-                    HiddifyOptimizer.ProbeAllCandidates(hiddify.InstallDir, hiddify.DataDir, cfg, log, probeCts.Token, true, activeProxy, subsDir));
+                    HiddifyOptimizer.ProbeAllCandidates(hiddify.InstallDir, hiddify.DataDir, cfg, log, probeCts.Token, true, activeProxy, subsDir, fastEmergency, prefProf, prefPreset));
                 if (fresh.Count > 0)
                 {
                     rankedCandidates = fresh;
@@ -849,6 +859,13 @@ namespace VpnWatchdog
             if (best == null)
             {
                 log.Write("No healthy Hiddify subscription/settings candidate available");
+                return;
+            }
+
+            if (cfg.HiddifyControl == HiddifyControlMode.Auto &&
+                await Task.Run(() => hiddify.IsGuiHealthy(cfg)))
+            {
+                log.Write("Hiddify GUI already recovered; skipped managed failover");
                 return;
             }
 

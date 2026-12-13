@@ -126,6 +126,9 @@ namespace VpnWatchdog
                         string.Equals(state.SelectNow, "lowest", StringComparison.OrdinalIgnoreCase))
                     {
                         state.RotatingGroupActive = true;
+                        string innerNow = cur != null ? GetStr(cur, "now") : "";
+                        if (!string.IsNullOrEmpty(innerNow) && !IsMetaTag(innerNow))
+                            state.RotatingGroupCurrentNode = innerNow;
                     }
                 }
 
@@ -219,6 +222,42 @@ namespace VpnWatchdog
             return status == 204 || status == 200;
         }
 
+        public static string[] BuildProbeUrls(string primaryUrl)
+        {
+            List<string> urls = new List<string>(3);
+            HashSet<string> seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            string p = (primaryUrl ?? "").Trim();
+            if (!string.IsNullOrEmpty(p) && seen.Add(p)) urls.Add(p);
+            foreach (string fb in new[] { "http://cp.cloudflare.com/generate_204", "http://connectivitycheck.gstatic.com/generate_204" })
+            {
+                if (seen.Add(fb)) urls.Add(fb);
+            }
+            return urls.ToArray();
+        }
+
+        public static int ProbeViaProxyWithFallback(string proxyHost, int proxyPort, string primaryUrl, int timeoutMs = 4500)
+        {
+            if (string.IsNullOrEmpty(proxyHost) || proxyPort <= 0) return -1;
+            string[] urls = BuildProbeUrls(primaryUrl);
+            for (int i = 0; i < urls.Length; i++)
+            {
+                int d = ProbeViaProxy(proxyHost, proxyPort, urls[i], i == 0 ? timeoutMs : Math.Min(timeoutMs, 3500));
+                if (d > 0) return d;
+            }
+            return -1;
+        }
+
+        public static int ProbeDirectThroughTunWithFallback(string primaryUrl, int timeoutMs = 4500)
+        {
+            string[] urls = BuildProbeUrls(primaryUrl);
+            for (int i = 0; i < urls.Length; i++)
+            {
+                int d = ProbeDirectThroughTun(urls[i], i == 0 ? timeoutMs : Math.Min(timeoutMs, 3500));
+                if (d > 0) return d;
+            }
+            return -1;
+        }
+
         public static int ProbeViaProxy(string proxyHost, int proxyPort, string testUrl, int timeoutMs = 4000)
         {
             if (string.IsNullOrEmpty(proxyHost) || proxyPort <= 0 || string.IsNullOrEmpty(testUrl)) return -1;
@@ -305,13 +344,46 @@ namespace VpnWatchdog
                     int enabled = enabledObj is int ? (int)enabledObj : 0;
                     if (enabled != 1) return false;
                     string server = key.GetValue("ProxyServer") as string ?? "";
-                    string p1 = "127.0.0.1:" + mixedPort;
-                    string p2 = "localhost:" + mixedPort;
-                    return server.IndexOf(p1, StringComparison.OrdinalIgnoreCase) >= 0 ||
-                           server.IndexOf(p2, StringComparison.OrdinalIgnoreCase) >= 0;
+                    return ProxyServerMatchesPort(server, mixedPort);
                 }
             }
             catch { return false; }
+        }
+
+        public static bool ProxyServerMatchesPort(string server, int port)
+        {
+            if (string.IsNullOrEmpty(server) || port <= 0) return false;
+            string pStr = port.ToString(System.Globalization.CultureInfo.InvariantCulture);
+            foreach (string host in new[] { "127.0.0.1:", "localhost:" })
+            {
+                string needle = host + pStr;
+                int idx = 0;
+                while ((idx = server.IndexOf(needle, idx, StringComparison.OrdinalIgnoreCase)) >= 0)
+                {
+                    int end = idx + needle.Length;
+                    if (end == server.Length || !char.IsDigit(server[end]))
+                        return true;
+                    idx = end;
+                }
+            }
+            return false;
+        }
+
+        public static string MergeProxyOverride(string existing, string saved)
+        {
+            List<string> merged = new List<string>();
+            HashSet<string> seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            foreach (string src in new[] { existing, saved })
+            {
+                if (string.IsNullOrWhiteSpace(src)) continue;
+                foreach (string raw in src.Split(';'))
+                {
+                    string item = raw.Trim();
+                    if (item.Length > 0 && seen.Add(item))
+                        merged.Add(item);
+                }
+            }
+            return string.Join(";", merged.ToArray());
         }
 
         static int HttpLocal(string method, string host, int port, string path, string secret, string body, int timeoutMs, out string responseBody)

@@ -8,14 +8,14 @@ Lightweight Windows tray watchdog built on `.NET Framework 4.8` and Windows Form
 
 - **Selectable Active VPN + Auto Failover**: Choose `Hiddify`, `Windscribe`, or `Auto (Primary + Failover)` from the tray menu (`Active VPN`), `watchdog.ini`, or `--vpn-hiddify` / `--vpn-windscribe` / `--vpn-auto`.
 - **Hiddify Always-On + Sticky IP (`PinSingleNode=1`)**:
-  - Detects when Hiddify's `select` outbound points to a rotating balancer/URLTest group (such as `balance` or `lowest`) and pins it to the best concrete proxy node via the local Clash API (`/proxies/select`), avoiding rapid IP changes.
-  - Verifies both Windows proxy/TUN wiring and actual end-to-end HTTP 204/200 traffic through Hiddify's local proxy (`127.0.0.1:12334` or TUN) rather than trusting GUI process presence alone.
-  - Only switches nodes after consecutive confirmed failures (`NodeFailThreshold=3`) or severe degradation past `MinNodeDwellSec` (default 30 min).
+  - Detects when Hiddify's `select` outbound points to a rotating balancer/URLTest group (such as `balance` or `lowest`) and pins it to the currently active concrete proxy node first (`RotatingGroupCurrentNode` + e2e verification with automatic rollback on failure), avoiding IP changes and multi-node probe bursts.
+  - Verifies Windows proxy/TUN wiring and end-to-end HTTP 204/200 traffic with multi-endpoint fallback (`TestUrl` -> Cloudflare -> Google connectivitycheck) so a single flaky check URL never causes false disconnects.
+  - Confirms GUI disconnects for `DisconnectConfirmChecks=4` ticks before launching managed failover, re-checks live GUI health immediately before starting managed core, preserves `ProxyOverride` rules during managed failover, and only switches nodes after `NodeFailThreshold=3` confirmed failures.
 - **Isolated Background Subscription Refresh & Anti-DPI Prober**:
   - Discovers local Hiddify profiles from `%APPDATA%\Hiddify\hiddify\db.sqlite` (read-only) and `configs/*.json`, plus any custom entries in `[hiddify_subs]`.
   - Refreshes subscription payloads up to `SubUpdateRetries=3` times (`HttpWebRequest` + `HiddifyCore.exe parse` into `%LOCALAPPDATA%\VpnWatchdog\data\subs\<id>.json`, never modifying Hiddify's files or logging URLs) before probing/failover.
-  - Tests combinations of subscriptions and anti-DPI settings (`direct`, `fragment-fast`, `fragment-deep`, `fragment-padding`, `doh-fragment`) using isolated temporary `-D` directories and free ephemeral ports (`22410+`, no `--system-proxy`, no `--tun`) inside Win32 Job Objects (`KILL_ON_JOB_CLOSE`), so the live connection and IP are never disturbed during probing.
-  - If Hiddify stays disconnected or unreachable, refreshes subscriptions and starts a managed `HiddifyCore.exe` failover child on dedicated ports (`ManagedMixedPort=12336` / `ManagedClashPort=16758`, never claiming GUI port `12334`/`16756`), and automatically yields back to Hiddify GUI as soon as GUI reconnects.
+  - Background probes run on manual tray/CLI trigger by default (`AutoBgProbe=0` so healthy connections stay undisturbed), testing in bounded concurrency batches inside isolated temporary `-D` directories (`22410+`, no `--system-proxy`, no `--tun`, Job Object cleanup).
+  - If Hiddify stays disconnected or unreachable past confirmation checks, runs fast-first emergency failover (`HiddifyCore.exe` staged-then-swapped on dedicated ports `12336`/`16758`), and automatically yields back to Hiddify GUI as soon as GUI reconnects.
 - **Claude Task Guard (`[claude_guard]`)**:
   - Monitors the active Windows session for Claude Desktop (`claude.exe`), Claude Code CLI (`claude.exe`), and Node-launched `@anthropic-ai/claude-code` processes (`node.exe` command-line inspection via PEB).
   - Terminates matching Claude processes immediately on hard VPN down (`KillImmediatelyOnHardDown=1`) or after `GraceSec` (default `5s`) on degraded states, including while recovery is paused (`GuardWhenPaused=1` by default).

@@ -27,6 +27,7 @@ namespace VpnWatchdog
         bool managedHasTun;
         string managedSubId = "";
         string managedPreset = "";
+        string savedProxyOverride = "";
 
         public HiddifyBackend(string overrideInstallDir = null)
         {
@@ -185,11 +186,11 @@ namespace VpnWatchdog
 
             int delayMs = -1;
             if (!endpoint.HasTun && endpoint.MixedPort > 0)
-                delayMs = HiddifyClient.ProbeViaProxy("127.0.0.1", endpoint.MixedPort, cfg.TestUrl, 4000);
+                delayMs = HiddifyClient.ProbeViaProxyWithFallback("127.0.0.1", endpoint.MixedPort, cfg.TestUrl, 4500);
             else if (!string.IsNullOrEmpty(s.PinnedNode) && !s.RotatingGroupActive)
                 delayMs = HiddifyClient.TestNodeDelay(endpoint.ClashHost, endpoint.ClashPort, endpoint.ClashSecret, s.PinnedNode, cfg.TestUrl, 3500);
             else
-                delayMs = HiddifyClient.ProbeDirectThroughTun(cfg.TestUrl, 4000);
+                delayMs = HiddifyClient.ProbeDirectThroughTunWithFallback(cfg.TestUrl, 4500);
 
             if (delayMs > 0)
             {
@@ -220,6 +221,20 @@ namespace VpnWatchdog
             catch { return false; }
         }
 
+        public bool IsGuiHealthy(WatchdogConfig cfg)
+        {
+            if (!Installed || cfg == null || !GuiEngineRunning()) return false;
+            HiddifyConfigInfo guiEp = ResolveGuiEndpoint(cfg);
+            if (!guiEp.Ok || guiEp.ClashPort <= 0) return false;
+            if (string.IsNullOrEmpty(HiddifyClient.GetVersion(guiEp.ClashHost, guiEp.ClashPort, guiEp.ClashSecret, 1000)))
+                return false;
+            if (!HiddifyClient.IsProxyWired(guiEp.HasTun, guiEp.MixedPort)) return false;
+            int d = (!guiEp.HasTun && guiEp.MixedPort > 0)
+                ? HiddifyClient.ProbeViaProxyWithFallback("127.0.0.1", guiEp.MixedPort, cfg.TestUrl, 4000)
+                : HiddifyClient.ProbeDirectThroughTunWithFallback(cfg.TestUrl, 4000);
+            return d > 0;
+        }
+
         public bool PinBestNode(WatchdogConfig cfg, string excludeNode, out string selectedNode, out int selectedDelay)
         {
             selectedNode = "";
@@ -230,6 +245,22 @@ namespace VpnWatchdog
 
             ClashProxiesState proxies = HiddifyClient.GetProxies(ep.ClashHost, ep.ClashPort, ep.ClashSecret, 2000);
             if (!proxies.Ok || proxies.Nodes.Count == 0) return false;
+
+            string previousSelect = proxies.SelectNow;
+
+            if (string.IsNullOrEmpty(excludeNode) && !string.IsNullOrEmpty(proxies.RotatingGroupCurrentNode))
+            {
+                string curNode = proxies.RotatingGroupCurrentNode;
+                int curDelay = HiddifyClient.TestNodeDelay(ep.ClashHost, ep.ClashPort, ep.ClashSecret, curNode, cfg.TestUrl, 3000);
+                if (curDelay > 0 && curDelay <= cfg.MaxHealthyDelayMs &&
+                    HiddifyClient.SelectOutbound(ep.ClashHost, ep.ClashPort, ep.ClashSecret, "select", curNode, 2000) &&
+                    VerifyE2eOrRollback(ep, cfg.TestUrl, previousSelect))
+                {
+                    selectedNode = curNode;
+                    selectedDelay = curDelay;
+                    return true;
+                }
+            }
 
             int limit = Math.Min(proxies.Nodes.Count, 12);
             List<string> candidates = new List<string>();
@@ -242,24 +273,26 @@ namespace VpnWatchdog
 
             string best = "";
             int bestDelay = int.MaxValue;
-            if (candidates.Count > 0)
+            for (int offset = 0; offset < candidates.Count; offset += 3)
             {
-                Task<int>[] tasks = new Task<int>[candidates.Count];
-                for (int i = 0; i < candidates.Count; i++)
+                int count = Math.Min(3, candidates.Count - offset);
+                Task<int>[] tasks = new Task<int>[count];
+                for (int j = 0; j < count; j++)
                 {
-                    string nodeName = candidates[i];
-                    tasks[i] = Task.Run(() => HiddifyClient.TestNodeDelay(ep.ClashHost, ep.ClashPort, ep.ClashSecret, nodeName, cfg.TestUrl, 2500));
+                    string nodeName = candidates[offset + j];
+                    tasks[j] = Task.Run(() => HiddifyClient.TestNodeDelay(ep.ClashHost, ep.ClashPort, ep.ClashSecret, nodeName, cfg.TestUrl, 2500));
                 }
-                Task.WaitAll(tasks, 4500);
-                for (int i = 0; i < candidates.Count; i++)
+                Task.WaitAll(tasks, 3500);
+                for (int j = 0; j < count; j++)
                 {
-                    int d = tasks[i].IsCompleted ? tasks[i].Result : -1;
+                    int d = tasks[j].IsCompleted ? tasks[j].Result : -1;
                     if (d > 0 && d <= cfg.MaxHealthyDelayMs && d < bestDelay)
                     {
                         bestDelay = d;
-                        best = candidates[i];
+                        best = candidates[offset + j];
                     }
                 }
+                if (!string.IsNullOrEmpty(best) && bestDelay <= 600) break;
             }
 
             // Fallback to excludeNode only if no alternative exists and it actually works.
@@ -275,22 +308,22 @@ namespace VpnWatchdog
 
             if (string.IsNullOrEmpty(best)) return false;
             if (!HiddifyClient.SelectOutbound(ep.ClashHost, ep.ClashPort, ep.ClashSecret, "select", best, 2000)) return false;
-
-            if (!ep.HasTun && ep.MixedPort > 0)
-            {
-                Thread.Sleep(250);
-                int e2e = HiddifyClient.ProbeViaProxy("127.0.0.1", ep.MixedPort, cfg.TestUrl, 4000);
-                if (e2e <= 0)
-                {
-                    Thread.Sleep(350);
-                    e2e = HiddifyClient.ProbeViaProxy("127.0.0.1", ep.MixedPort, cfg.TestUrl, 4000);
-                }
-                if (e2e <= 0) return false;
-            }
+            if (!VerifyE2eOrRollback(ep, cfg.TestUrl, previousSelect)) return false;
 
             selectedNode = best;
             selectedDelay = bestDelay;
             return true;
+        }
+
+        static bool VerifyE2eOrRollback(HiddifyConfigInfo ep, string testUrl, string previousSelect)
+        {
+            if (ep.HasTun || ep.MixedPort <= 0) return true;
+            Thread.Sleep(250);
+            int e2e = HiddifyClient.ProbeViaProxyWithFallback("127.0.0.1", ep.MixedPort, testUrl, 4500);
+            if (e2e > 0) return true;
+            if (!string.IsNullOrEmpty(previousSelect))
+                HiddifyClient.SelectOutbound(ep.ClashHost, ep.ClashPort, ep.ClashSecret, "select", previousSelect, 2000);
+            return false;
         }
 
         public bool StartManagedCore(WatchdogConfig cfg, string configPath, string profileId, string presetName, string preferredNode)
@@ -298,8 +331,6 @@ namespace VpnWatchdog
             if (!Installed || string.IsNullOrEmpty(configPath)) return false;
             string coreExe = Path.Combine(InstallDir, "HiddifyCore.exe");
             if (!File.Exists(coreExe)) return false;
-
-            StopManagedCore();
 
             int pMix = PickManagedPort(cfg.HiddifyManagedMixedPort, cfg.HiddifyMixedPort);
             int pWeb = PickManagedPort(cfg.HiddifyManagedClashPort, cfg.HiddifyClashPort);
@@ -310,10 +341,31 @@ namespace VpnWatchdog
             HiddifyPreset preset = HiddifyOptimizer.FindPreset(presetName);
             Directory.CreateDirectory(Path.Combine(managedDataDir, "data"));
             string managedJson = Path.Combine(managedDataDir, "managed.json");
+            string stagedJson = Path.Combine(managedDataDir, "managed.next.json");
             string extraFlags = (cfg.HiddifyService == HiddifyServiceMode.Tun ? "--tun" : "--system-proxy") +
                                 (string.IsNullOrWhiteSpace(preset.Args) ? "" : " " + preset.Args);
-            if (!HiddifyOptimizer.BuildSingBoxConfig(coreExe, configPath, pMix, pWeb, secret, extraFlags, managedJson))
+            if (!HiddifyOptimizer.BuildSingBoxConfig(coreExe, configPath, pMix, pWeb, secret, extraFlags, stagedJson))
+            {
+                try { if (File.Exists(stagedJson)) File.Delete(stagedJson); } catch { }
                 return false;
+            }
+
+            bool wasActive = ManagedCoreActive;
+            string capturedOverride = (!wasActive && cfg.HiddifyService != HiddifyServiceMode.Tun)
+                ? ReadCurrentProxyOverride()
+                : savedProxyOverride;
+
+            if (wasActive) StopManagedCore();
+            try
+            {
+                if (File.Exists(managedJson)) File.Delete(managedJson);
+                File.Move(stagedJson, managedJson);
+            }
+            catch
+            {
+                try { if (File.Exists(stagedJson)) File.Delete(stagedJson); } catch { }
+                return false;
+            }
 
             JobObject job = new JobObject();
             Process p = new Process();
@@ -363,6 +415,10 @@ namespace VpnWatchdog
                 managedHasTun = cfg.HiddifyService == HiddifyServiceMode.Tun;
                 managedSubId = profileId ?? "";
                 managedPreset = preset.Name;
+                savedProxyOverride = capturedOverride ?? "";
+
+                if (!managedHasTun && !string.IsNullOrEmpty(savedProxyOverride))
+                    PreserveProxyOverride(savedProxyOverride);
 
                 if (!string.IsNullOrEmpty(preferredNode))
                 {
@@ -380,6 +436,9 @@ namespace VpnWatchdog
                     string chosen; int chosenDelay;
                     PinBestNode(cfg, null, out chosen, out chosenDelay);
                 }
+
+                if (!managedHasTun && !string.IsNullOrEmpty(savedProxyOverride))
+                    PreserveProxyOverride(savedProxyOverride);
                 return true;
             }
             catch
@@ -429,6 +488,7 @@ namespace VpnWatchdog
         {
             int stoppedPort = managedMixedPort;
             bool wasTun = managedHasTun;
+            string overrideToRestore = savedProxyOverride;
             if (managedJob != null) { managedJob.Dispose(); managedJob = null; }
             if (managedProcess != null) { managedProcess.Dispose(); managedProcess = null; }
             managedClashPort = 0;
@@ -437,9 +497,10 @@ namespace VpnWatchdog
             managedHasTun = false;
             managedSubId = "";
             managedPreset = "";
+            savedProxyOverride = "";
 
             if (!wasTun && stoppedPort > 0)
-                ClearSystemProxyIfPortMatches(stoppedPort);
+                ClearSystemProxyIfPortMatches(stoppedPort, overrideToRestore);
         }
 
         HiddifyConfigInfo ResolveGuiEndpoint(WatchdogConfig cfg)
@@ -485,24 +546,40 @@ namespace VpnWatchdog
 
         public static bool ProxyServerMatchesPort(string server, int port)
         {
-            if (string.IsNullOrEmpty(server) || port <= 0) return false;
-            string pStr = port.ToString(CultureInfo.InvariantCulture);
-            foreach (string host in new[] { "127.0.0.1:", "localhost:" })
-            {
-                string needle = host + pStr;
-                int idx = 0;
-                while ((idx = server.IndexOf(needle, idx, StringComparison.OrdinalIgnoreCase)) >= 0)
-                {
-                    int end = idx + needle.Length;
-                    if (end == server.Length || !char.IsDigit(server[end]))
-                        return true;
-                    idx = end;
-                }
-            }
-            return false;
+            return HiddifyClient.ProxyServerMatchesPort(server, port);
         }
 
-        static void ClearSystemProxyIfPortMatches(int port)
+        static string ReadCurrentProxyOverride()
+        {
+            try
+            {
+                using (RegistryKey key = Registry.CurrentUser.OpenSubKey(@"Software\Microsoft\Windows\CurrentVersion\Internet Settings"))
+                    return key != null ? (key.GetValue("ProxyOverride") as string ?? "") : "";
+            }
+            catch { return ""; }
+        }
+
+        static void PreserveProxyOverride(string saved)
+        {
+            if (string.IsNullOrEmpty(saved)) return;
+            try
+            {
+                using (RegistryKey key = Registry.CurrentUser.OpenSubKey(@"Software\Microsoft\Windows\CurrentVersion\Internet Settings", true))
+                {
+                    if (key == null) return;
+                    string current = key.GetValue("ProxyOverride") as string ?? "";
+                    string merged = HiddifyClient.MergeProxyOverride(current, saved);
+                    if (!string.Equals(current, merged, StringComparison.Ordinal))
+                    {
+                        key.SetValue("ProxyOverride", merged, RegistryValueKind.String);
+                        RefreshWinInetProxy();
+                    }
+                }
+            }
+            catch { }
+        }
+
+        static void ClearSystemProxyIfPortMatches(int port, string restoreOverride)
         {
             if (port <= 0) return;
             try
@@ -516,13 +593,20 @@ namespace VpnWatchdog
                     string server = key.GetValue("ProxyServer") as string ?? "";
                     if (!ProxyServerMatchesPort(server, port)) return;
                     key.SetValue("ProxyEnable", 0, RegistryValueKind.DWord);
+                    if (!string.IsNullOrEmpty(restoreOverride))
+                        key.SetValue("ProxyOverride", restoreOverride, RegistryValueKind.String);
                 }
-                const int INTERNET_OPTION_SETTINGS_CHANGED = 39;
-                const int INTERNET_OPTION_REFRESH = 37;
-                InternetSetOption(IntPtr.Zero, INTERNET_OPTION_SETTINGS_CHANGED, IntPtr.Zero, 0);
-                InternetSetOption(IntPtr.Zero, INTERNET_OPTION_REFRESH, IntPtr.Zero, 0);
+                RefreshWinInetProxy();
             }
             catch { }
+        }
+
+        static void RefreshWinInetProxy()
+        {
+            const int INTERNET_OPTION_SETTINGS_CHANGED = 39;
+            const int INTERNET_OPTION_REFRESH = 37;
+            InternetSetOption(IntPtr.Zero, INTERNET_OPTION_SETTINGS_CHANGED, IntPtr.Zero, 0);
+            InternetSetOption(IntPtr.Zero, INTERNET_OPTION_REFRESH, IntPtr.Zero, 0);
         }
 
         static string QuoteArg(string value)
