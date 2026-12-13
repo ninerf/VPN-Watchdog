@@ -322,15 +322,16 @@ namespace VpnWatchdog
         readonly string lastCityPath;
         readonly DiagnosticLog log;
         readonly NotifyIcon icon;
+        readonly ContextMenu menu;
         readonly Control dispatcher = new Control();
         readonly System.Windows.Forms.Timer timer = new System.Windows.Forms.Timer();
         readonly Stopwatch clock = Stopwatch.StartNew();
 
-        readonly ToolStripMenuItem statusItem = new ToolStripMenuItem("Starting...");
-        readonly ToolStripMenuItem vpnHiddifyItem = new ToolStripMenuItem("Hiddify");
-        readonly ToolStripMenuItem vpnWindscribeItem = new ToolStripMenuItem("Windscribe");
-        readonly ToolStripMenuItem vpnAutoItem = new ToolStripMenuItem("Auto (Primary + Failover)");
-        readonly ToolStripMenuItem claudeGuardItem = new ToolStripMenuItem("Claude Guard (End Claude if VPN off)");
+        readonly MenuItem statusItem = new MenuItem("Starting...");
+        readonly MenuItem vpnHiddifyItem = new MenuItem("Hiddify");
+        readonly MenuItem vpnWindscribeItem = new MenuItem("Windscribe");
+        readonly MenuItem vpnAutoItem = new MenuItem("Auto (Primary + Failover)");
+        readonly MenuItem claudeGuardItem = new MenuItem("Claude Guard (End Claude if VPN off)");
 
         readonly Icon greenIcon;
         readonly Icon amberIcon;
@@ -380,44 +381,44 @@ namespace VpnWatchdog
             amberIcon = CreateStatusIcon(Color.FromArgb(217, 130, 24));
             redIcon = CreateStatusIcon(Color.FromArgb(198, 40, 40));
 
-            ContextMenuStrip menu = new ContextMenuStrip();
+            menu = new ContextMenu();
             statusItem.Enabled = false;
-            menu.Items.Add(statusItem);
-            menu.Items.Add(new ToolStripSeparator());
+            menu.MenuItems.Add(statusItem);
+            menu.MenuItems.Add(new MenuItem("-"));
 
-            ToolStripMenuItem activeVpnMenu = new ToolStripMenuItem("Active VPN");
+            MenuItem activeVpnMenu = new MenuItem("Active VPN");
             vpnHiddifyItem.Click += (s, e) => SetActiveVpn(VpnSelection.Hiddify);
             vpnWindscribeItem.Click += (s, e) => SetActiveVpn(VpnSelection.Windscribe);
             vpnAutoItem.Click += (s, e) => SetActiveVpn(VpnSelection.Auto);
-            activeVpnMenu.DropDownItems.Add(vpnHiddifyItem);
-            activeVpnMenu.DropDownItems.Add(vpnWindscribeItem);
-            activeVpnMenu.DropDownItems.Add(vpnAutoItem);
-            menu.Items.Add(activeVpnMenu);
+            activeVpnMenu.MenuItems.Add(vpnHiddifyItem);
+            activeVpnMenu.MenuItems.Add(vpnWindscribeItem);
+            activeVpnMenu.MenuItems.Add(vpnAutoItem);
+            menu.MenuItems.Add(activeVpnMenu);
 
             claudeGuardItem.Click += (s, e) => SetClaudeGuard(!cfg.ClaudeGuardEnabled);
-            menu.Items.Add(claudeGuardItem);
-            menu.Items.Add(new ToolStripSeparator());
+            menu.MenuItems.Add(claudeGuardItem);
+            menu.MenuItems.Add(new MenuItem("-"));
 
-            menu.Items.Add("Reconnect now", null, (s, e) => TriggerReconnect());
-            menu.Items.Add("Update Hiddify subs && probe now", null, (s, e) => TriggerProbeNow());
-            menu.Items.Add("Switch to best Hiddify sub", null, (s, e) => TriggerSwitchBestSub());
-            menu.Items.Add("Release failover core (use Hiddify GUI)", null, (s, e) => TriggerReleaseFailover());
-            menu.Items.Add(new ToolStripSeparator());
+            menu.MenuItems.Add(new MenuItem("Reconnect now", (s, e) => TriggerReconnect()));
+            menu.MenuItems.Add(new MenuItem("Update Hiddify subs && probe now", (s, e) => TriggerProbeNow()));
+            menu.MenuItems.Add(new MenuItem("Switch to best Hiddify sub", (s, e) => TriggerSwitchBestSub()));
+            menu.MenuItems.Add(new MenuItem("Release failover core (use Hiddify GUI)", (s, e) => TriggerReleaseFailover()));
+            menu.MenuItems.Add(new MenuItem("-"));
 
-            menu.Items.Add("Pause recovery for 15 minutes", null, (s, e) => Pause(15));
-            menu.Items.Add("Pause recovery for 1 hour", null, (s, e) => Pause(60));
-            menu.Items.Add("Resume recovery", null, (s, e) => Resume());
-            menu.Items.Add(new ToolStripSeparator());
+            menu.MenuItems.Add(new MenuItem("Pause recovery for 15 minutes", (s, e) => Pause(15)));
+            menu.MenuItems.Add(new MenuItem("Pause recovery for 1 hour", (s, e) => Pause(60)));
+            menu.MenuItems.Add(new MenuItem("Resume recovery", (s, e) => Resume()));
+            menu.MenuItems.Add(new MenuItem("-"));
 
-            menu.Items.Add("Open config", null, (s, e) => OpenFileSafe(iniPath));
-            menu.Items.Add("Open logs", null, (s, e) => OpenFileSafe(Path.Combine(dataDir, "logs")));
-            menu.Items.Add("Exit", null, (s, e) => ExitThread());
+            menu.MenuItems.Add(new MenuItem("Open config", (s, e) => OpenFileSafe(iniPath)));
+            menu.MenuItems.Add(new MenuItem("Open logs", (s, e) => OpenFileSafe(Path.Combine(dataDir, "logs"))));
+            menu.MenuItems.Add(new MenuItem("Exit", (s, e) => ExitThread()));
 
             icon = new NotifyIcon
             {
                 Icon = amberIcon,
                 Text = "VPN Watchdog: starting",
-                ContextMenuStrip = menu,
+                ContextMenu = menu,
                 Visible = true
             };
             icon.DoubleClick += (s, e) => ShowAboutDialog();
@@ -427,10 +428,6 @@ namespace VpnWatchdog
             timer.Interval = 1000;
             timer.Tick += async (s, e) => await Check();
 
-            NetworkChange.NetworkAvailabilityChanged += OnAvailability;
-            NetworkChange.NetworkAddressChanged += OnAddress;
-            SystemEvents.PowerModeChanged += OnPower;
-
             signals = new EventWaitHandle[Program.ControlSwitches.Length];
             waits = new RegisteredWaitHandle[Program.ControlSwitches.Length];
             for (int i = 0; i < Program.ControlSwitches.Length; i++)
@@ -439,6 +436,10 @@ namespace VpnWatchdog
                 signals[i] = Program.CreateUserEvent(Program.Prefix + command);
                 waits[i] = ThreadPool.RegisterWaitForSingleObject(signals[i], (s, t) => Dispatch(() => ControlCommand(command)), null, Timeout.Infinite, false);
             }
+
+            NetworkChange.NetworkAvailabilityChanged += OnAvailability;
+            NetworkChange.NetworkAddressChanged += OnAddress;
+            SystemEvents.PowerModeChanged += OnPower;
 
             log.Write("Watchdog started; activeVpn=" + cfg.ActiveVpn + "; claudeGuard=" + (cfg.ClaudeGuardEnabled ? "on" : "off"));
             lastBgProbeAt = Now;
@@ -955,6 +956,7 @@ namespace VpnWatchdog
             log.Write("Watchdog exited; VPN left as is");
             icon.Visible = false;
             icon.Dispose();
+            if (menu != null) menu.Dispose();
             greenIcon.Dispose();
             amberIcon.Dispose();
             redIcon.Dispose();
