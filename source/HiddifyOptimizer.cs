@@ -238,8 +238,9 @@ namespace VpnWatchdog
                 if (!BuildSingBoxConfig(coreExe, configTarget, mixedPort, clashPort, secret, preset.Args, builtJson))
                     return res;
 
-                using (JobObject job = new JobObject())
-                using (Process p = new Process())
+                JobObject job = new JobObject();
+                Process p = new Process();
+                try
                 {
                     string srunArgs = "srun -D " + QuoteArg(probeDir) + " -c " + QuoteArg(builtJson);
                     ProcessStartInfo psi = new ProcessStartInfo(coreExe, srunArgs);
@@ -314,11 +315,26 @@ namespace VpnWatchdog
                         }
                     }
                 }
+                finally
+                {
+                    job.Dispose();
+                    try { if (!p.HasExited) p.WaitForExit(1500); } catch { }
+                    p.Dispose();
+                }
             }
             catch { }
             finally
             {
-                try { if (Directory.Exists(probeDir)) Directory.Delete(probeDir, true); } catch { }
+                for (int attempt = 0; attempt < 5; attempt++)
+                {
+                    try
+                    {
+                        if (!Directory.Exists(probeDir)) break;
+                        Directory.Delete(probeDir, true);
+                        break;
+                    }
+                    catch { Thread.Sleep(50); }
+                }
             }
             return res;
         }
