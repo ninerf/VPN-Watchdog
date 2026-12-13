@@ -1,7 +1,7 @@
 param([string]$CliPath = 'C:\Program Files\Windscribe\windscribe-cli.exe')
 $ErrorActionPreference = 'Stop'
-$watchdog = Join-Path $env:LOCALAPPDATA 'WindscribeWatchdog\app\WindscribeWatchdog.exe'
-$pauseFile = Join-Path $env:LOCALAPPDATA 'WindscribeWatchdog\data\pause.txt'
+$watchdog = Join-Path $env:LOCALAPPDATA 'VpnWatchdog\app\VpnWatchdog.exe'
+$pauseFile = Join-Path $env:LOCALAPPDATA 'VpnWatchdog\data\pause.txt'
 if ((Test-Path -LiteralPath $pauseFile) -and [long](Get-Content -LiteralPath $pauseFile) -gt [DateTime]::UtcNow.Ticks) { throw 'Resume the watchdog before this measurement so an existing pause is not replaced.' }
 Start-Process -FilePath $watchdog -ArgumentList '--pause15' -WindowStyle Hidden -Wait
 Start-Sleep -Seconds 2
@@ -17,7 +17,7 @@ try {
         $child.StartInfo = $psi
         $elapsed = [Diagnostics.Stopwatch]::StartNew()
         [void]$child.Start()
-        $handle = $child.Handle # Retain the handle for exit-time CPU accounting.
+        $handle = $child.Handle
         $stdout = $child.StandardOutput.ReadToEndAsync()
         $stderr = $child.StandardError.ReadToEndAsync()
         $peak = 0L
@@ -38,7 +38,5 @@ $report = [ordered]@{
     StatusSamples = $samples
     MeanCliCpuSecondsPerStatus = [Math]::Round($meanCpu,4)
     EstimatedCliAveragePercentOfOneCoreAtTenSecondIntervals = [Math]::Round(100*$meanCpu/10,4)
-    Note = 'Five live read-only CLI probes, measured separately while the watchdog was paused. Estimated duty cycle excludes event-driven extra checks and Windscribe GUI/service work. Memory peaks are sampled. No raw output saved.'
 }
-$report | ConvertTo-Json -Depth 4 | Set-Content -LiteralPath (Join-Path $PSScriptRoot '..\CLI-RESOURCE-USAGE.json')
 $report | ConvertTo-Json -Depth 4

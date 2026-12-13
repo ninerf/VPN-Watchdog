@@ -1,11 +1,9 @@
 param([int]$Seconds = 120)
 $ErrorActionPreference = 'Stop'
-$process = Get-Process WindscribeWatchdog | Where-Object { $_.SessionId -eq (Get-Process -Id $PID).SessionId } | Select-Object -First 1
+$process = Get-Process VpnWatchdog -ErrorAction SilentlyContinue | Where-Object { $_.SessionId -eq (Get-Process -Id $PID).SessionId } | Select-Object -First 1
 if (!$process) { throw 'Start the watchdog first.' }
-$logFile = Join-Path $env:LOCALAPPDATA 'WindscribeWatchdog\data\logs\watchdog.log'
-$vendorLog = Join-Path $env:LOCALAPPDATA 'Windscribe\Windscribe2\cli.log'
+$logFile = Join-Path $env:LOCALAPPDATA 'VpnWatchdog\data\logs\watchdog.log'
 $logBefore = if (Test-Path -LiteralPath $logFile) { (Get-Item -LiteralPath $logFile).Length } else { 0 }
-$vendorBefore = if (Test-Path -LiteralPath $vendorLog) { (Get-Item -LiteralPath $vendorLog).Length } else { 0 }
 $cpuBefore = $process.TotalProcessorTime.TotalSeconds
 $peakWorking = 0L; $peakPrivate = 0L
 $watch = [Diagnostics.Stopwatch]::StartNew()
@@ -24,11 +22,5 @@ $report = [ordered]@{
     WatchdogPeakSampledWorkingSetMiB = [Math]::Round($peakWorking / 1MB, 2)
     WatchdogPeakSampledPrivateMiB = [Math]::Round($peakPrivate / 1MB, 2)
     WatchdogLogByteDelta = ((Get-Item -LiteralPath $logFile).Length - $logBefore)
-    WindscribeCliCurrentLogBytesBefore = $vendorBefore
-    WindscribeCliCurrentLogBytesAfter = (Get-Item -LiteralPath $vendorLog).Length
-    IncludesCliChildCpu = $false
-    Note = 'Healthy connected idle measurement. Samples every two seconds; excludes Windscribe GUI/service and CLI child CPU. Log byte deltas are not total disk I/O. CLI still opens/rotates its empty log.'
 }
-$output = Join-Path $PSScriptRoot '..\RESOURCE-USAGE.json'
-$report | ConvertTo-Json | Set-Content -LiteralPath $output
 $report | ConvertTo-Json

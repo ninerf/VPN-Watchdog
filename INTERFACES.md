@@ -1,36 +1,31 @@
-# Inspected interfaces — 6 October 2026
+# Inspected Interfaces — Hiddify 5.9.15, Windscribe, and Claude
 
-Local inspection found Windscribe GUI and CLI **2.24.13** at `C:\Program Files\Windscribe`, with `WindscribeService` running and Automatic. The CLI has a valid Windscribe Limited Authenticode signature. .NET Framework release 533320 and its compiler were present; no .NET SDK was required.
+## Hiddify (Installed `5.9.15+50915`)
 
-Installed `windscribe-cli.exe --help` explicitly advertises:
+- **Install directory**: `C:\Program Files\Hiddify` (`Hiddify.exe`, `HiddifyCore.exe`, `HiddifyCoreEngine.exe`, `sqlite3.dll`).
+- **User data directory**: `%APPDATA%\Hiddify\hiddify`
+  - `db.sqlite` (`profile_entries` table: `id`, `type`, `active`, `name`, `url`, `total`, `upload`, `download`, `pinned`) — opened read-only via `sqlite3.dll` (`SQLITE_OPEN_READONLY`) with fallback scanning of `configs\*.json` (skipping `*.tmp.json`).
+  - `data\current-config.json` (`experimental.clash_api.external_controller`, `secret`, `inbounds` `mixed`/`tun`).
+- **Local Clash API (`sing-box 1.15.0-alpha.13`)**:
+  - `GET /version`, `GET /proxies`, `GET /proxies/{node}/delay?timeout=...&url=...`, `PUT /proxies/select` (`{"name":"..."}`).
+  - All local Clash HTTP requests bypass Windows system proxy (`WebRequest.Proxy = null`) so a broken system proxy never blocks local inspection or recovery.
+- **Isolated Probing & Managed Failover (`HiddifyCore.exe build` + `srun`)**:
+  - `HiddifyCore.exe run` binds gRPC `127.0.0.1:17078`, which collides with a running `Hiddify.exe` GUI. To avoid interfering with the live GUI or port `17078`, background probes and managed failover first compile a sing-box config via `HiddifyCore.exe build -c ... --in-proxy-port ... --web-port ... --web-secret ...` and then execute `HiddifyCore.exe srun -D <dir> -c <built.json>` (with `<dir>\data` present and `ENABLE_DEPRECATED_LEGACY_DNS_RULE_STRATEGY=true` in the child environment).
+  - Background probes always use temporary `-D <tempProbeDir>`, free ephemeral ports, a random per-probe Clash secret, and **omit** `--system-proxy` and `--tun` inside a Win32 Job Object (`JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE`).
+  - Traffic wiring checks inspect `HKCU\Software\Microsoft\Windows\CurrentVersion\Internet Settings` (`ProxyEnable` + `ProxyServer`) for `system-proxy` mode or active non-Windscribe tunnel adapters for `tun` mode, followed by an HTTP 204/200 check strictly routed through the local mixed proxy (`AllowAutoRedirect = false`).
 
-- `status`: login, connection and account information.
-- `connect [options]`: last connected location; best if there is no history.
-- Named city/nickname/region/ISO-country connection requests; matching location selection can be random.
-- `-n`: nonblocking connection/disconnection control.
-- `locations fav`: favorites; GUI builds open the GUI rather than expose a usable terminal list.
-- Firewall, login/logout, static IP, IP rotation and log-upload operations: present, but **never used by the watchdog**.
+## Windscribe (`2.x`)
 
-Read-only installed status showed logged in, connected to Philadelphia – Sunny, IKEv2:500, and Always On firewall. Public/VPN IP and account-output fields were not saved to deliverables.
+- Discovered via Uninstall registry (`DisplayName = "Windscribe"`).
+- Inspected via `windscribe-cli.exe status` (`QT_LOGGING_RULES=*=false` child-only), SCM (`WindscribeService`), and `Windscribe.exe` process check.
+- Fixes applied from `%LOCALAPPDATA%\WindscribeWatchdog\data\logs\watchdog.log(.1)`:
+  1. `Login state: Logging in` treated as transient sign-in rather than `"Login required"`.
+  2. Cold-start & persisted city recovery plan enabled for configured `City`/`Country` unless a different city was explicitly selected.
+  3. CLI contention (`CliBusy`) and transient errors separated from unrecognized output format.
+  4. Rolling 15-minute `actions` queue and `cooldownUntil` cleared after 30 seconds of stable tunnel connection.
 
-Chosen control interface: bundled CLI, with its documented command grammar. Chosen status: its reported tunnel state, including the tunnel-test marker and network-interference suffix. No supported public status-event subscription was found. NetworkChange and Microsoft.Win32.SystemEvents provide Windows network/wake hints; the fallback timer still queries actual client tunnel state. Process presence is used only to decide whether to launch the GUI.
+## Claude Targets
 
-SCM `ServiceController` reads helper-service status. No helper-service control or direct Windscribe IPC protocol is used. Launching `Windscribe.exe` is the normal application entry point; hiding is a Windows launch hint, not a guarantee that Windscribe will never display UI.
-
-The vendor's published frontend source applies favorite pinned hostname/IP data on normal connection requests. This supports leaving pin handling to Windscribe; exact pinned-IP selection and failover were not live-tested. There is no supported CLI mode for “try these ordinary pinned IPs in order, remove the pin temporarily, then choose nearest server within a country.” No undocumented pin edits are performed.
-
-Windscribe's CLI source normally logs status, including address fields. A child-only Qt logging rule suppresses those messages while preserving stdout for parsing. Local validation produced a zero-byte current CLI log. CLI startup still opens/rotates that log, so its disk use is low rather than zero. Existing GUI/service diagnostics are not modified or collected.
-
-The parser currently supports the installed English output format. Future changes or another language yield unknown status and require attention; it does not change the user's language or guess tunnel protection.
-
-Primary references:
-
-- [Windscribe CLI documentation](https://github.com/Windscribe/Desktop-App/blob/master/skills/windscribe-cli/SKILL.md)
-- [CLI status strings](https://github.com/Windscribe/Desktop-App/blob/master/src/windscribe-cli/strings.cpp)
-- [CLI command dispatch](https://github.com/Windscribe/Desktop-App/blob/master/src/client/frontend/frontend-common/localipcserver/localipcserver.cpp)
-- [Saved-pin connection path](https://github.com/Windscribe/Desktop-App/blob/master/src/client/frontend/frontend-common/backend/backend.cpp)
-- [CLI logging](https://github.com/Windscribe/Desktop-App/blob/master/src/windscribe-cli/main.cpp)
-- [Qt logging environment rules](https://doc.qt.io/qt-6/qloggingcategory.html)
-- [Windscribe Windows split tunneling](https://windscribe.com/knowledge-base/articles/how-to-enable-split-tunneling-on-windows)
-
-Online source inspection used public master source as corroboration, not a version-exact binary audit. Installed help/status observations govern the commands used here.
+- **Claude Desktop (MSIX / local)**: `claude.exe` under `\WindowsApps\Claude_...`, `\AnthropicClaude\`, or `\AppData\Local\Claude\`.
+- **Claude Code CLI**: standalone `claude.exe` (e.g., `%USERPROFILE%\.local\bin\claude.exe`) and `node.exe` processes whose PEB command line references `@anthropic-ai/claude-code` or `claude-code\cli.js` (read via `NtQueryInformationProcess` + `ReadProcessMemory` on x64).
+- **Protected processes**: VPN executables (`Hiddify*`, `Windscribe*`, `xray`, `wxray`), the watchdog itself, and Windows shell/system processes are excluded on a hard-coded allowlist.
