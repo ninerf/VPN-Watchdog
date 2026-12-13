@@ -45,6 +45,7 @@ namespace VpnWatchdog
         public string ActiveSubId = "";   // Current Hiddify profile ID.
         public string ActivePreset = "";  // Current Hiddify anti-DPI preset name.
         public int ActiveDelayMs = -1;    // Active verified delay in ms, or -1 if unverified.
+        public int ActiveMixedPort;
         public int WorkingNodeCount;
 
         public bool IsProtected

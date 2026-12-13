@@ -62,21 +62,7 @@ namespace VpnWatchdog
         public bool AppRunning()
         {
             if (!Installed) return false;
-            int session = Process.GetCurrentProcess().SessionId;
-            string expectedExe = Path.Combine(DirectoryPath, "Windscribe.exe");
-            foreach (Process p in Process.GetProcessesByName("Windscribe"))
-            {
-                using (p)
-                {
-                    try
-                    {
-                        if (p.SessionId == session && string.Equals(p.MainModule.FileName, expectedExe, StringComparison.OrdinalIgnoreCase))
-                            return true;
-                    }
-                    catch { }
-                }
-            }
-            return false;
+            return ClaudeGuard.IsProcessRunningInSession("Windscribe", Path.Combine(DirectoryPath, "Windscribe.exe"));
         }
 
         public bool ServiceRunning()

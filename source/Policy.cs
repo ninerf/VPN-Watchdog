@@ -321,6 +321,22 @@ namespace VpnWatchdog
                 ConsecutiveNodeFails++;
             }
 
+            if (!s.ProxyWired || s.Tunnel == Tunnel.Disconnected)
+            {
+                if (cfg.HiddifyControl == HiddifyControlMode.Gui)
+                {
+                    if (!s.AppRunning && HiddifyGuiStartAttempts == 0)
+                        return new Decision("Starting Hiddify", Operation.HiddifyStartApp, persistent && Notice(now));
+                    return new Decision("Hiddify GUI disconnected", Operation.None, persistent && Notice(now));
+                }
+                if (ConsecutiveNodeFails < 2)
+                {
+                    nextAction = now + cfg.ConfirmDelaySec;
+                    return new Decision("Confirming Hiddify disconnected", Operation.None, persistent && Notice(now));
+                }
+                return new Decision("Starting managed Hiddify core", Operation.HiddifySwitchSub, persistent && Notice(now));
+            }
+
             if (ConsecutiveNodeFails < cfg.NodeFailThreshold)
             {
                 nextAction = now + cfg.ConfirmDelaySec;

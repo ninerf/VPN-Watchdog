@@ -4,6 +4,7 @@ using System.Diagnostics;
 using System.Globalization;
 using System.IO;
 using System.Net.NetworkInformation;
+using System.Runtime.InteropServices;
 using System.Text;
 using System.Threading;
 using System.Threading.Tasks;
@@ -76,6 +77,13 @@ namespace VpnWatchdog
             }
         }
 
+        public bool LastReadYieldedManagedCore { get; private set; }
+
+        public int ActiveMixedPort
+        {
+            get { return ManagedCoreActive ? managedMixedPort : 0; }
+        }
+
         public bool ManagedCoreActive
         {
             get
@@ -88,28 +96,53 @@ namespace VpnWatchdog
         public bool AppRunning()
         {
             if (!Installed) return false;
-            return ProcessRunningInSession("Hiddify", Path.Combine(InstallDir, "Hiddify.exe"));
+            return ClaudeGuard.IsProcessRunningInSession("Hiddify", Path.Combine(InstallDir, "Hiddify.exe"));
         }
 
         public bool GuiEngineRunning()
         {
             if (!Installed) return false;
-            return ProcessRunningInSession("HiddifyCoreEngine", Path.Combine(InstallDir, "HiddifyCoreEngine.exe"));
+            return ClaudeGuard.IsProcessRunningInSession("HiddifyCoreEngine", Path.Combine(InstallDir, "HiddifyCoreEngine.exe"));
         }
 
         public Snapshot Read(WatchdogConfig cfg)
         {
+            LastReadYieldedManagedCore = false;
             Snapshot s = new Snapshot { Backend = VpnBackendKind.Hiddify, Installed = Installed };
             if (!s.Installed) return s;
 
             s.AppRunning = AppRunning();
             bool guiEngine = GuiEngineRunning();
             bool managed = ManagedCoreActive;
+
+            if (managed && cfg.HiddifyControl == HiddifyControlMode.Gui)
+            {
+                StopManagedCore();
+                managed = false;
+            }
+            else if (managed && cfg.HiddifyControl == HiddifyControlMode.Auto && guiEngine)
+            {
+                HiddifyConfigInfo guiEp = ResolveGuiEndpoint(cfg);
+                if (guiEp.Ok && guiEp.ClashPort > 0 &&
+                    !string.IsNullOrEmpty(HiddifyClient.GetVersion(guiEp.ClashHost, guiEp.ClashPort, guiEp.ClashSecret, 800)) &&
+                    HiddifyClient.IsProxyWired(guiEp.HasTun, guiEp.MixedPort))
+                {
+                    StopManagedCore();
+                    managed = false;
+                    LastReadYieldedManagedCore = true;
+                }
+            }
+
             s.ManagedCoreActive = managed;
             s.ServiceRunning = managed || guiEngine;
             s.Internet = NetworkInterface.GetIsNetworkAvailable();
 
             HiddifyConfigInfo endpoint = ResolveActiveEndpoint(cfg, managed, guiEngine, s);
+            if (endpoint.Ok)
+            {
+                s.ActiveMixedPort = endpoint.HasTun ? 0 : endpoint.MixedPort;
+                s.ProxyWired = HiddifyClient.IsProxyWired(endpoint.HasTun, endpoint.MixedPort);
+            }
             if (!s.ServiceRunning || !endpoint.Ok || endpoint.ClashPort <= 0)
             {
                 s.Tunnel = Tunnel.Disconnected;
@@ -120,7 +153,7 @@ namespace VpnWatchdog
             string ver = HiddifyClient.GetVersion(endpoint.ClashHost, endpoint.ClashPort, endpoint.ClashSecret, 1500);
             if (string.IsNullOrEmpty(ver))
             {
-                s.Tunnel = s.ServiceRunning ? Tunnel.Connecting : Tunnel.Disconnected;
+                s.Tunnel = Tunnel.Disconnected;
                 s.Valid = true;
                 return s;
             }
@@ -268,10 +301,9 @@ namespace VpnWatchdog
 
             StopManagedCore();
 
-            int mixStart = cfg.HiddifyMixedPort;
-            int clashStart = cfg.HiddifyClashPort;
-            int pMix = HiddifyOptimizer.IsPortFree(mixStart) ? mixStart : HiddifyOptimizer.FindFreeTcpPort(ref mixStart);
-            int pWeb = HiddifyOptimizer.IsPortFree(clashStart) ? clashStart : HiddifyOptimizer.FindFreeTcpPort(ref clashStart);
+            int pMix = PickManagedPort(cfg.HiddifyManagedMixedPort, cfg.HiddifyMixedPort);
+            int pWeb = PickManagedPort(cfg.HiddifyManagedClashPort, cfg.HiddifyClashPort);
+            if (pWeb == pMix) pWeb = PickManagedPort(pMix + 1, cfg.HiddifyClashPort);
             if (pMix <= 0 || pWeb <= 0) return false;
 
             string secret = HiddifyOptimizer.GenerateSecret(16);
@@ -358,8 +390,45 @@ namespace VpnWatchdog
             }
         }
 
+        public static int PickManagedPort(int preferredManagedPort, int reservedGuiPort)
+        {
+            int candidate = (preferredManagedPort > 0 && preferredManagedPort <= 65535)
+                ? preferredManagedPort
+                : (reservedGuiPort <= 65533 ? reservedGuiPort + 2 : 12336);
+            if (candidate == reservedGuiPort)
+                candidate = reservedGuiPort <= 65533 ? reservedGuiPort + 2 : Math.Max(1024, reservedGuiPort - 2);
+
+            for (int i = 0; i < 64; i++)
+            {
+                int p = candidate + i;
+                if (p > 65535) break;
+                if (p != reservedGuiPort && HiddifyOptimizer.IsPortFree(p)) return p;
+            }
+
+            int scan = Math.Min(65535, candidate + 64);
+            while (scan < 65535)
+            {
+                int p = HiddifyOptimizer.FindFreeTcpPort(ref scan);
+                if (p <= 0) break;
+                if (p != reservedGuiPort) return p;
+                scan++;
+            }
+
+            int fallback = 22400;
+            while (fallback < 65535)
+            {
+                int p = HiddifyOptimizer.FindFreeTcpPort(ref fallback);
+                if (p <= 0) break;
+                if (p != reservedGuiPort) return p;
+                fallback++;
+            }
+            return -1;
+        }
+
         public void StopManagedCore()
         {
+            int stoppedPort = managedMixedPort;
+            bool wasTun = managedHasTun;
             if (managedJob != null) { managedJob.Dispose(); managedJob = null; }
             if (managedProcess != null) { managedProcess.Dispose(); managedProcess = null; }
             managedClashPort = 0;
@@ -368,6 +437,21 @@ namespace VpnWatchdog
             managedHasTun = false;
             managedSubId = "";
             managedPreset = "";
+
+            if (!wasTun && stoppedPort > 0)
+                ClearSystemProxyIfPortMatches(stoppedPort);
+        }
+
+        HiddifyConfigInfo ResolveGuiEndpoint(WatchdogConfig cfg)
+        {
+            string cfgFile = Path.Combine(DataDir, "data", "current-config.json");
+            HiddifyConfigInfo info = HiddifyClient.ParseCurrentConfigFile(cfgFile);
+            if (info.Ok)
+            {
+                if (info.ClashPort == 0) info.ClashPort = cfg.HiddifyClashPort;
+                if (info.MixedPort == 0 && !info.HasTun) info.MixedPort = cfg.HiddifyMixedPort;
+            }
+            return info;
         }
 
         HiddifyConfigInfo ResolveActiveEndpoint(WatchdogConfig cfg, bool managed, bool guiEngine, Snapshot s)
@@ -388,13 +472,7 @@ namespace VpnWatchdog
             }
             if (guiEngine)
             {
-                string cfgFile = Path.Combine(DataDir, "data", "current-config.json");
-                HiddifyConfigInfo info = HiddifyClient.ParseCurrentConfigFile(cfgFile);
-                if (info.Ok)
-                {
-                    if (info.ClashPort == 0) info.ClashPort = cfg.HiddifyClashPort;
-                    if (info.MixedPort == 0 && !info.HasTun) info.MixedPort = cfg.HiddifyMixedPort;
-                }
+                HiddifyConfigInfo info = ResolveGuiEndpoint(cfg);
                 s.ActiveSubId = HiddifyOptimizer.GetActiveGuiProfileId(DataDir, InstallDir);
                 s.ActivePreset = "gui";
                 return info;
@@ -402,22 +480,49 @@ namespace VpnWatchdog
             return new HiddifyConfigInfo();
         }
 
-        static bool ProcessRunningInSession(string name, string expectedExe)
+        [DllImport("wininet.dll", SetLastError = true)]
+        static extern bool InternetSetOption(IntPtr hInternet, int dwOption, IntPtr lpBuffer, int dwBufferLength);
+
+        public static bool ProxyServerMatchesPort(string server, int port)
         {
-            int session = Process.GetCurrentProcess().SessionId;
-            foreach (Process p in Process.GetProcessesByName(name))
+            if (string.IsNullOrEmpty(server) || port <= 0) return false;
+            string pStr = port.ToString(CultureInfo.InvariantCulture);
+            foreach (string host in new[] { "127.0.0.1:", "localhost:" })
             {
-                using (p)
+                string needle = host + pStr;
+                int idx = 0;
+                while ((idx = server.IndexOf(needle, idx, StringComparison.OrdinalIgnoreCase)) >= 0)
                 {
-                    try
-                    {
-                        if (p.SessionId == session && string.Equals(p.MainModule.FileName, expectedExe, StringComparison.OrdinalIgnoreCase))
-                            return true;
-                    }
-                    catch { }
+                    int end = idx + needle.Length;
+                    if (end == server.Length || !char.IsDigit(server[end]))
+                        return true;
+                    idx = end;
                 }
             }
             return false;
+        }
+
+        static void ClearSystemProxyIfPortMatches(int port)
+        {
+            if (port <= 0) return;
+            try
+            {
+                using (RegistryKey key = Registry.CurrentUser.OpenSubKey(@"Software\Microsoft\Windows\CurrentVersion\Internet Settings", true))
+                {
+                    if (key == null) return;
+                    object enabledObj = key.GetValue("ProxyEnable");
+                    int enabled = enabledObj is int ? (int)enabledObj : 0;
+                    if (enabled != 1) return;
+                    string server = key.GetValue("ProxyServer") as string ?? "";
+                    if (!ProxyServerMatchesPort(server, port)) return;
+                    key.SetValue("ProxyEnable", 0, RegistryValueKind.DWord);
+                }
+                const int INTERNET_OPTION_SETTINGS_CHANGED = 39;
+                const int INTERNET_OPTION_REFRESH = 37;
+                InternetSetOption(IntPtr.Zero, INTERNET_OPTION_SETTINGS_CHANGED, IntPtr.Zero, 0);
+                InternetSetOption(IntPtr.Zero, INTERNET_OPTION_REFRESH, IntPtr.Zero, 0);
+            }
+            catch { }
         }
 
         static string QuoteArg(string value)

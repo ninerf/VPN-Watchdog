@@ -182,7 +182,32 @@ namespace VpnWatchdog
             }
         }
 
-        static string TryGetProcessImagePath(int pid)
+        public static bool IsProcessRunningInSession(string processName, string expectedExe)
+        {
+            if (string.IsNullOrEmpty(processName) || string.IsNullOrEmpty(expectedExe)) return false;
+            int session = Process.GetCurrentProcess().SessionId;
+            string fullExpected;
+            try { fullExpected = Path.GetFullPath(expectedExe); }
+            catch { return false; }
+
+            foreach (Process p in Process.GetProcessesByName(processName))
+            {
+                using (p)
+                {
+                    try
+                    {
+                        if (p.SessionId != session) continue;
+                        string img = TryGetProcessImagePath(p.Id);
+                        if (!string.IsNullOrEmpty(img) && string.Equals(Path.GetFullPath(img), fullExpected, StringComparison.OrdinalIgnoreCase))
+                            return true;
+                    }
+                    catch { }
+                }
+            }
+            return false;
+        }
+
+        public static string TryGetProcessImagePath(int pid)
         {
             IntPtr h = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid);
             if (h == IntPtr.Zero) return "";

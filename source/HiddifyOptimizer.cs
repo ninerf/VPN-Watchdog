@@ -39,7 +39,24 @@ namespace VpnWatchdog
             return bestDelayMs + presetPenalty - nodeBonus + quotaPenalty;
         }
 
-        public static List<HiddifyProfileInfo> DiscoverProfiles(string hiddifyDataDir, string hiddifyInstallDir, WatchdogConfig cfg)
+        public static string SubsCacheDir(string dataDir)
+        {
+            return string.IsNullOrEmpty(dataDir) ? "" : Path.Combine(dataDir, "subs");
+        }
+
+        static string SanitizeFileId(string id)
+        {
+            if (string.IsNullOrEmpty(id)) return "sub";
+            StringBuilder sb = new StringBuilder(id.Length);
+            foreach (char ch in id)
+            {
+                if (char.IsLetterOrDigit(ch) || ch == '-' || ch == '_') sb.Append(ch);
+                else sb.Append('_');
+            }
+            return sb.Length > 0 ? sb.ToString() : "sub";
+        }
+
+        public static List<HiddifyProfileInfo> DiscoverProfiles(string hiddifyDataDir, string hiddifyInstallDir, WatchdogConfig cfg, string subsCacheDir = null)
         {
             List<HiddifyProfileInfo> list = new List<HiddifyProfileInfo>();
             HashSet<string> seenIds = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
@@ -99,6 +116,25 @@ namespace VpnWatchdog
                 }
             }
 
+            if (!string.IsNullOrEmpty(subsCacheDir))
+            {
+                foreach (HiddifyProfileInfo p in list)
+                {
+                    try
+                    {
+                        string cachedJson = Path.Combine(subsCacheDir, SanitizeFileId(p.Id) + ".json");
+                        if (!File.Exists(cachedJson) || new FileInfo(cachedJson).Length <= 10) continue;
+                        if (string.IsNullOrEmpty(p.ConfigPath) ||
+                            !File.Exists(p.ConfigPath) ||
+                            File.GetLastWriteTimeUtc(cachedJson) >= File.GetLastWriteTimeUtc(p.ConfigPath))
+                        {
+                            p.ConfigPath = cachedJson;
+                        }
+                    }
+                    catch { }
+                }
+            }
+
             return list;
         }
 
@@ -112,19 +148,147 @@ namespace VpnWatchdog
             return "";
         }
 
+        public static int RefreshAllSubscriptions(
+            string hiddifyInstallDir,
+            string hiddifyDataDir,
+            WatchdogConfig cfg,
+            string subsCacheDir,
+            int activeProxyPort,
+            DiagnosticLog log,
+            CancellationToken cancel)
+        {
+            if (string.IsNullOrEmpty(hiddifyInstallDir) || cfg == null || string.IsNullOrEmpty(subsCacheDir)) return 0;
+            string coreExe = Path.Combine(hiddifyInstallDir, "HiddifyCore.exe");
+            if (!File.Exists(coreExe)) return 0;
+
+            List<HiddifyProfileInfo> profiles = DiscoverProfiles(hiddifyDataDir, hiddifyInstallDir, cfg, null);
+            int refreshed = 0;
+            foreach (HiddifyProfileInfo p in profiles)
+            {
+                if (cancel.IsCancellationRequested) break;
+                if (string.IsNullOrEmpty(p.Url)) continue;
+                if (RefreshProfileSubscription(coreExe, p, subsCacheDir, cfg.SubUpdateRetries, cfg.SubUpdateRetryDelayMs, activeProxyPort, log, cancel))
+                    refreshed++;
+            }
+            return refreshed;
+        }
+
+        public static bool RefreshProfileSubscription(
+            string coreExe,
+            HiddifyProfileInfo profile,
+            string subsCacheDir,
+            int retries,
+            int retryDelayMs,
+            int activeProxyPort,
+            DiagnosticLog log,
+            CancellationToken cancel)
+        {
+            if (string.IsNullOrEmpty(coreExe) || !File.Exists(coreExe) || profile == null ||
+                string.IsNullOrEmpty(profile.Url) || string.IsNullOrEmpty(subsCacheDir))
+                return false;
+
+            if (!profile.Url.StartsWith("http://", StringComparison.OrdinalIgnoreCase) &&
+                !profile.Url.StartsWith("https://", StringComparison.OrdinalIgnoreCase))
+                return false;
+
+            try { ServicePointManager.SecurityProtocol |= SecurityProtocolType.Tls12; } catch { }
+
+            int maxAttempts = Math.Max(1, retries);
+            int delayMs = Math.Max(0, retryDelayMs);
+            string safeId = SanitizeFileId(profile.Id);
+            string destJson = Path.Combine(subsCacheDir, safeId + ".json");
+
+            try { Directory.CreateDirectory(subsCacheDir); }
+            catch { return false; }
+
+            for (int attempt = 1; attempt <= maxAttempts; attempt++)
+            {
+                if (cancel.IsCancellationRequested) break;
+                string token = Process.GetCurrentProcess().Id.ToString(CultureInfo.InvariantCulture) + "-" + Guid.NewGuid().ToString("N").Substring(0, 8);
+                string tmpRaw = Path.Combine(Path.GetTempPath(), "VpnWatchdogSub-" + token + ".txt");
+                string tmpJson = Path.Combine(subsCacheDir, safeId + "." + token + ".tmp.json");
+                try
+                {
+                    HttpWebRequest req = (HttpWebRequest)WebRequest.Create(profile.Url);
+                    req.Method = "GET";
+                    req.UserAgent = "HiddifyNext/5.9.15";
+                    req.KeepAlive = false;
+                    req.AllowAutoRedirect = true;
+                    req.AutomaticDecompression = DecompressionMethods.GZip | DecompressionMethods.Deflate;
+                    req.Timeout = 8000;
+                    req.ReadWriteTimeout = 8000;
+                    req.Proxy = (attempt == 1 && activeProxyPort > 0) ? new WebProxy("127.0.0.1", activeProxyPort) : null;
+
+                    using (HttpWebResponse resp = (HttpWebResponse)req.GetResponse())
+                    {
+                        int code = (int)resp.StatusCode;
+                        if (code >= 200 && code < 300)
+                        {
+                            using (Stream rs = resp.GetResponseStream())
+                            using (FileStream fs = File.Create(tmpRaw))
+                            {
+                                if (rs != null)
+                                {
+                                    byte[] buf = new byte[16384];
+                                    long total = 0;
+                                    int n;
+                                    while ((n = rs.Read(buf, 0, buf.Length)) > 0)
+                                    {
+                                        total += n;
+                                        if (total > 8 * 1024 * 1024) throw new InvalidOperationException("Subscription payload too large");
+                                        fs.Write(buf, 0, n);
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    if (File.Exists(tmpRaw) && new FileInfo(tmpRaw).Length > 0 &&
+                        ParseSubscriptionFile(coreExe, tmpRaw, tmpJson) &&
+                        new FileInfo(tmpJson).Length > 10)
+                    {
+                        if (File.Exists(destJson)) File.Delete(destJson);
+                        File.Move(tmpJson, destJson);
+                        if (log != null) log.Write("Refreshed Hiddify sub cache: profile=" + profile.Id + " attempt=" + attempt + " ok=true");
+                        return true;
+                    }
+                }
+                catch { }
+                finally
+                {
+                    try { if (File.Exists(tmpRaw)) File.Delete(tmpRaw); } catch { }
+                    try { if (File.Exists(tmpJson)) File.Delete(tmpJson); } catch { }
+                }
+
+                if (attempt < maxAttempts && delayMs > 0)
+                {
+                    try { cancel.WaitHandle.WaitOne(delayMs); } catch { break; }
+                }
+            }
+
+            if (log != null) log.Write("Refreshed Hiddify sub cache: profile=" + profile.Id + " attempts=" + maxAttempts + " ok=false");
+            return false;
+        }
+
         public static List<HiddifyCandidateResult> ProbeAllCandidates(
             string hiddifyInstallDir,
             string hiddifyDataDir,
             WatchdogConfig cfg,
             DiagnosticLog log,
-            CancellationToken cancel)
+            CancellationToken cancel,
+            bool refreshSubsFirst = false,
+            int activeProxyPort = 0,
+            string subsCacheDir = null)
         {
             List<HiddifyCandidateResult> results = new List<HiddifyCandidateResult>();
             if (string.IsNullOrEmpty(hiddifyInstallDir) || cfg == null) return results;
             string coreExe = Path.Combine(hiddifyInstallDir, "HiddifyCore.exe");
             if (!File.Exists(coreExe)) return results;
 
-            List<HiddifyProfileInfo> profiles = DiscoverProfiles(hiddifyDataDir, hiddifyInstallDir, cfg);
+            if (refreshSubsFirst && !string.IsNullOrEmpty(subsCacheDir))
+                RefreshAllSubscriptions(hiddifyInstallDir, hiddifyDataDir, cfg, subsCacheDir, activeProxyPort, log, cancel);
+
+            List<HiddifyProfileInfo> profiles = DiscoverProfiles(hiddifyDataDir, hiddifyInstallDir, cfg, subsCacheDir);
             int nextPort = 22410;
 
             foreach (HiddifyProfileInfo prof in profiles)
@@ -155,6 +319,20 @@ namespace VpnWatchdog
             return results;
         }
 
+        public static bool ParseSubscriptionFile(string coreExe, string rawFilePath, string outJsonPath)
+        {
+            if (string.IsNullOrEmpty(coreExe) || string.IsNullOrEmpty(rawFilePath) || string.IsNullOrEmpty(outJsonPath))
+                return false;
+            try
+            {
+                string outDir = Path.GetDirectoryName(outJsonPath);
+                if (!string.IsNullOrEmpty(outDir)) Directory.CreateDirectory(outDir);
+                string args = "parse " + QuoteArg(rawFilePath) + " -o " + QuoteArg(outJsonPath);
+                return RunCoreTool(coreExe, args, 15000) && File.Exists(outJsonPath);
+            }
+            catch { return false; }
+        }
+
         public static bool BuildSingBoxConfig(
             string coreExe,
             string configTarget,
@@ -178,31 +356,36 @@ namespace VpnWatchdog
                     args.Append(' ').Append(extraFlags.Trim());
                 args.Append(" -o ").Append(QuoteArg(outJsonPath));
 
-                ProcessStartInfo psi = new ProcessStartInfo(coreExe, args.ToString());
-                psi.UseShellExecute = false;
-                psi.CreateNoWindow = true;
-                psi.WorkingDirectory = Path.GetDirectoryName(coreExe);
-                psi.RedirectStandardOutput = true;
-                psi.RedirectStandardError = true;
-
-                using (Process p = new Process())
-                {
-                    p.StartInfo = psi;
-                    p.OutputDataReceived += (s, e) => { };
-                    p.ErrorDataReceived += (s, e) => { };
-                    if (!p.Start()) return false;
-                    p.BeginOutputReadLine();
-                    p.BeginErrorReadLine();
-                    if (!p.WaitForExit(15000))
-                    {
-                        try { p.Kill(); p.WaitForExit(2000); } catch { }
-                        return false;
-                    }
-                    p.WaitForExit();
-                    return p.ExitCode == 0 && File.Exists(outJsonPath);
-                }
+                return RunCoreTool(coreExe, args.ToString(), 15000) && File.Exists(outJsonPath);
             }
             catch { return false; }
+        }
+
+        static bool RunCoreTool(string coreExe, string arguments, int timeoutMs)
+        {
+            ProcessStartInfo psi = new ProcessStartInfo(coreExe, arguments);
+            psi.UseShellExecute = false;
+            psi.CreateNoWindow = true;
+            psi.WorkingDirectory = Path.GetDirectoryName(coreExe);
+            psi.RedirectStandardOutput = true;
+            psi.RedirectStandardError = true;
+
+            using (Process p = new Process())
+            {
+                p.StartInfo = psi;
+                p.OutputDataReceived += (s, e) => { };
+                p.ErrorDataReceived += (s, e) => { };
+                if (!p.Start()) return false;
+                p.BeginOutputReadLine();
+                p.BeginErrorReadLine();
+                if (!p.WaitForExit(timeoutMs))
+                {
+                    try { p.Kill(); p.WaitForExit(2000); } catch { }
+                    return false;
+                }
+                p.WaitForExit();
+                return p.ExitCode == 0;
+            }
         }
 
         static HiddifyCandidateResult ProbeOneCandidate(

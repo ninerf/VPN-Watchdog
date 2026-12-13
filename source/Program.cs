@@ -24,10 +24,10 @@ namespace VpnWatchdog
         static extern bool AttachConsole(int dwProcessId);
         const int ATTACH_PARENT_PROCESS = -1;
 
-        static readonly string[] ControlSwitches =
+        internal static readonly string[] ControlSwitches =
         {
             "--exit", "--pause15", "--pause60", "--resume", "--reconnect",
-            "--probe-now", "--vpn-hiddify", "--vpn-windscribe", "--vpn-auto",
+            "--probe-now", "--release-failover", "--vpn-hiddify", "--vpn-windscribe", "--vpn-auto",
             "--claude-guard-on", "--claude-guard-off"
         };
 
@@ -230,7 +230,8 @@ namespace VpnWatchdog
             Console.WriteLine("  --claude-guard-on   Enable Claude Guard on running watchdog");
             Console.WriteLine("  --claude-guard-off  Disable Claude Guard on running watchdog");
             Console.WriteLine("  --reconnect         Trigger immediate reconnect on running watchdog");
-            Console.WriteLine("  --probe-now         Trigger immediate background Hiddify probe");
+            Console.WriteLine("  --probe-now         Update Hiddify subs & trigger immediate background probe");
+            Console.WriteLine("  --release-failover  Stop managed failover core and return control to Hiddify GUI");
             Console.WriteLine("  --pause15           Pause recovery for 15 minutes");
             Console.WriteLine("  --pause60           Pause recovery for 1 hour");
             Console.WriteLine("  --resume            Resume recovery");
@@ -253,7 +254,9 @@ namespace VpnWatchdog
             Console.WriteLine("Hiddify         : installed=" + hs.Installed +
                               " appRunning=" + hs.AppRunning +
                               " coreRunning=" + hs.ServiceRunning +
+                              " managedCore=" + hs.ManagedCoreActive +
                               " proxyWired=" + hs.ProxyWired +
+                              " port=" + hs.ActiveMixedPort +
                               " tunnel=" + hs.Tunnel +
                               " protected=" + hs.IsProtected +
                               " rotatingGroup=" + hs.RotatingGroupActive +
@@ -279,11 +282,13 @@ namespace VpnWatchdog
                 Console.WriteLine("Hiddify is not installed.");
                 return 1;
             }
-            List<HiddifyProfileInfo> profiles = HiddifyOptimizer.DiscoverProfiles(hid.DataDir, hid.InstallDir, cfg);
+            string subsDir = HiddifyOptimizer.SubsCacheDir(dataDir);
+            int activeProxy = (cfg.HiddifyMixedPort > 0 && HiddifyClient.IsProxyWired(false, cfg.HiddifyMixedPort)) ? cfg.HiddifyMixedPort : 0;
+            List<HiddifyProfileInfo> profiles = HiddifyOptimizer.DiscoverProfiles(hid.DataDir, hid.InstallDir, cfg, subsDir);
             Console.WriteLine("Discovered Hiddify profiles: " + profiles.Count);
             using (CancellationTokenSource cts = new CancellationTokenSource(TimeSpan.FromSeconds(120)))
             {
-                List<HiddifyCandidateResult> ranked = HiddifyOptimizer.ProbeAllCandidates(hid.InstallDir, hid.DataDir, cfg, null, cts.Token);
+                List<HiddifyCandidateResult> ranked = HiddifyOptimizer.ProbeAllCandidates(hid.InstallDir, hid.DataDir, cfg, null, cts.Token, true, activeProxy, subsDir);
                 if (Directory.Exists(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "VpnWatchdog")))
                 {
                     HiddifyOptimizer.SaveCache(Path.Combine(dataDir, "optimizer_cache.ini"), ranked);
@@ -333,12 +338,6 @@ namespace VpnWatchdog
 
         readonly EventWaitHandle[] signals;
         readonly RegisteredWaitHandle[] waits;
-        readonly string[] commands =
-        {
-            "--exit", "--pause15", "--pause60", "--resume", "--reconnect",
-            "--probe-now", "--vpn-hiddify", "--vpn-windscribe", "--vpn-auto",
-            "--claude-guard-on", "--claude-guard-off"
-        };
 
         WatchdogConfig cfg;
         HiddifyBackend hiddify;
@@ -400,8 +399,9 @@ namespace VpnWatchdog
             menu.Items.Add(new ToolStripSeparator());
 
             menu.Items.Add("Reconnect now", null, (s, e) => TriggerReconnect());
-            menu.Items.Add("Probe best Hiddify sub && settings now", null, (s, e) => TriggerProbeNow());
+            menu.Items.Add("Update Hiddify subs && probe now", null, (s, e) => TriggerProbeNow());
             menu.Items.Add("Switch to best Hiddify sub", null, (s, e) => TriggerSwitchBestSub());
+            menu.Items.Add("Release failover core (use Hiddify GUI)", null, (s, e) => TriggerReleaseFailover());
             menu.Items.Add(new ToolStripSeparator());
 
             menu.Items.Add("Pause recovery for 15 minutes", null, (s, e) => Pause(15));
@@ -431,11 +431,11 @@ namespace VpnWatchdog
             NetworkChange.NetworkAddressChanged += OnAddress;
             SystemEvents.PowerModeChanged += OnPower;
 
-            signals = new EventWaitHandle[commands.Length];
-            waits = new RegisteredWaitHandle[commands.Length];
-            for (int i = 0; i < commands.Length; i++)
+            signals = new EventWaitHandle[Program.ControlSwitches.Length];
+            waits = new RegisteredWaitHandle[Program.ControlSwitches.Length];
+            for (int i = 0; i < Program.ControlSwitches.Length; i++)
             {
-                string command = commands[i];
+                string command = Program.ControlSwitches[i];
                 signals[i] = Program.CreateUserEvent(Program.Prefix + command);
                 waits[i] = ThreadPool.RegisterWaitForSingleObject(signals[i], (s, t) => Dispatch(() => ControlCommand(command)), null, Timeout.Infinite, false);
             }
@@ -499,7 +499,15 @@ namespace VpnWatchdog
             cfg.Save(iniPath);
             RefreshMenuChecks();
             log.Write("Manual switch to best Hiddify subscription requested");
-            await SwitchHiddifyToBestSub();
+            await SwitchHiddifyToBestSub(true);
+            nextProbe = 0;
+            Schedule();
+        }
+
+        void TriggerReleaseFailover()
+        {
+            hiddify.StopManagedCore();
+            log.Write("Released managed failover core on user request");
             nextProbe = 0;
             Schedule();
         }
@@ -527,6 +535,7 @@ namespace VpnWatchdog
             else if (command == "--resume") Resume();
             else if (command == "--reconnect") TriggerReconnect();
             else if (command == "--probe-now") TriggerProbeNow();
+            else if (command == "--release-failover") TriggerReleaseFailover();
             else if (command == "--vpn-hiddify") SetActiveVpn(VpnSelection.Hiddify);
             else if (command == "--vpn-windscribe") SetActiveVpn(VpnSelection.Windscribe);
             else if (command == "--vpn-auto") SetActiveVpn(VpnSelection.Auto);
@@ -650,7 +659,11 @@ namespace VpnWatchdog
             if (snap != null && snap.IsProtected)
             {
                 if (snap.Backend == VpnBackendKind.Hiddify && !string.IsNullOrEmpty(snap.PinnedNode) && snap.ActiveDelayMs > 0)
+                {
+                    if (snap.ManagedCoreActive && snap.ActiveMixedPort > 0)
+                        return "Hiddify (Failover :" + snap.ActiveMixedPort + "): " + snap.PinnedNode + " (" + snap.ActiveDelayMs + "ms)";
                     return "Hiddify: " + snap.PinnedNode + " (" + snap.ActiveDelayMs + "ms)";
+                }
                 if (snap.Backend == VpnBackendKind.Windscribe && !string.IsNullOrEmpty(snap.City))
                     return "Windscribe: " + snap.City + " (connected)";
             }
@@ -683,6 +696,8 @@ namespace VpnWatchdog
                     ? await Task.Run(() => hiddify.Read(cfg))
                     : await windscribe.Read();
                 if (exiting || suspended) return;
+                if (active == VpnBackendKind.Hiddify && hiddify.LastReadYieldedManagedCore)
+                    log.Write("Hiddify GUI reconnected; yielded managed core");
 
                 if (snap.Backend == VpnBackendKind.Windscribe && snap.Valid && snap.Tunnel == Tunnel.Connected && !string.IsNullOrEmpty(snap.City))
                 {
@@ -779,7 +794,7 @@ namespace VpnWatchdog
                 else if (d.Operation == Operation.HiddifySwitchSub)
                 {
                     policy.Issued(Now, d.Operation);
-                    await SwitchHiddifyToBestSub();
+                    await SwitchHiddifyToBestSub(true);
                 }
             }
             catch
@@ -798,12 +813,22 @@ namespace VpnWatchdog
             }
         }
 
-        async Task SwitchHiddifyToBestSub()
+        int CurrentProxyPort()
         {
-            if (rankedCandidates.Count == 0 || rankedCandidates[0].Score == int.MaxValue)
+            int managed = hiddify.ActiveMixedPort;
+            if (managed > 0 && HiddifyClient.IsProxyWired(false, managed)) return managed;
+            if (cfg.HiddifyMixedPort > 0 && HiddifyClient.IsProxyWired(false, cfg.HiddifyMixedPort)) return cfg.HiddifyMixedPort;
+            return 0;
+        }
+
+        async Task SwitchHiddifyToBestSub(bool forceRefresh)
+        {
+            string subsDir = HiddifyOptimizer.SubsCacheDir(dataDir);
+            int activeProxy = CurrentProxyPort();
+            if (forceRefresh || rankedCandidates.Count == 0 || rankedCandidates[0].Score == int.MaxValue)
             {
                 List<HiddifyCandidateResult> fresh = await Task.Run(() =>
-                    HiddifyOptimizer.ProbeAllCandidates(hiddify.InstallDir, hiddify.DataDir, cfg, log, probeCts.Token));
+                    HiddifyOptimizer.ProbeAllCandidates(hiddify.InstallDir, hiddify.DataDir, cfg, log, probeCts.Token, true, activeProxy, subsDir));
                 if (fresh.Count > 0)
                 {
                     rankedCandidates = fresh;
@@ -828,9 +853,16 @@ namespace VpnWatchdog
             }
 
             bool ok = await Task.Run(() => hiddify.StartManagedCore(cfg, best.ConfigPath, best.ProfileId, best.PresetName, best.BestNode));
-            log.Write(ok
-                ? "Started managed Hiddify core (profile=" + best.ProfileId + ", preset=" + best.PresetName + ")"
-                : "Managed Hiddify core start failed (profile=" + best.ProfileId + ", preset=" + best.PresetName + ")");
+            if (ok)
+            {
+                log.Write("Started managed Hiddify core (profile=" + best.ProfileId + ", preset=" + best.PresetName + ", port=" + hiddify.ActiveMixedPort + ")");
+                icon.ShowBalloonTip(5000, "Hiddify Failover Active",
+                    "Failover tunnel active on port " + hiddify.ActiveMixedPort + ". Turning on Hiddify GUI will automatically yield.", ToolTipIcon.Info);
+            }
+            else
+            {
+                log.Write("Managed Hiddify core start failed (profile=" + best.ProfileId + ", preset=" + best.PresetName + ")");
+            }
         }
 
         void StartBackgroundProbe(bool notifyResult)
@@ -838,11 +870,13 @@ namespace VpnWatchdog
             if (probingBg || exiting) return;
             probingBg = true;
             lastBgProbeAt = Now;
+            string subsDir = HiddifyOptimizer.SubsCacheDir(dataDir);
+            int activeProxy = CurrentProxyPort();
             Task.Run(() =>
             {
                 try
                 {
-                    List<HiddifyCandidateResult> fresh = HiddifyOptimizer.ProbeAllCandidates(hiddify.InstallDir, hiddify.DataDir, cfg, log, probeCts.Token);
+                    List<HiddifyCandidateResult> fresh = HiddifyOptimizer.ProbeAllCandidates(hiddify.InstallDir, hiddify.DataDir, cfg, log, probeCts.Token, true, activeProxy, subsDir);
                     if (fresh.Count > 0)
                     {
                         HiddifyOptimizer.SaveCache(cachePath, fresh);

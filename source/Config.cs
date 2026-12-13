@@ -21,6 +21,10 @@ namespace VpnWatchdog
         public HiddifyServiceMode HiddifyService = HiddifyServiceMode.SystemProxy;
         public int HiddifyMixedPort = 12334;
         public int HiddifyClashPort = 16756;
+        public int HiddifyManagedMixedPort = 12336;
+        public int HiddifyManagedClashPort = 16758;
+        public int SubUpdateRetries = 3;
+        public int SubUpdateRetryDelayMs = 1500;
         public bool PinSingleNode = true;
         public int MinNodeDwellSec = 1800;
         public int MinSubDwellSec = 3600;
@@ -140,6 +144,10 @@ namespace VpnWatchdog
                     }
                     else if (EqualsCi(key, "MixedPort")) HiddifyMixedPort = Clamp(ParseInt(val, HiddifyMixedPort), 1, 65535);
                     else if (EqualsCi(key, "ClashPort")) HiddifyClashPort = Clamp(ParseInt(val, HiddifyClashPort), 1, 65535);
+                    else if (EqualsCi(key, "ManagedMixedPort")) HiddifyManagedMixedPort = Clamp(ParseInt(val, HiddifyManagedMixedPort), 1, 65535);
+                    else if (EqualsCi(key, "ManagedClashPort")) HiddifyManagedClashPort = Clamp(ParseInt(val, HiddifyManagedClashPort), 1, 65535);
+                    else if (EqualsCi(key, "SubUpdateRetries")) SubUpdateRetries = Clamp(ParseInt(val, SubUpdateRetries), 1, 10);
+                    else if (EqualsCi(key, "SubUpdateRetryDelayMs")) SubUpdateRetryDelayMs = Clamp(ParseInt(val, SubUpdateRetryDelayMs), 0, 30000);
                     else if (EqualsCi(key, "PinSingleNode")) PinSingleNode = ParseBool(val, PinSingleNode);
                     else if (EqualsCi(key, "MinNodeDwellSec")) MinNodeDwellSec = Clamp(ParseInt(val, MinNodeDwellSec), 0, 86400);
                     else if (EqualsCi(key, "MinSubDwellSec")) MinSubDwellSec = Clamp(ParseInt(val, MinSubDwellSec), 0, 86400);
@@ -201,6 +209,10 @@ namespace VpnWatchdog
                 WindscribeCity = "";
                 WindscribeCountry = "";
             }
+            if (HiddifyManagedMixedPort == HiddifyMixedPort)
+                HiddifyManagedMixedPort = HiddifyMixedPort <= 65533 ? HiddifyMixedPort + 2 : HiddifyMixedPort - 2;
+            if (HiddifyManagedClashPort == HiddifyClashPort)
+                HiddifyManagedClashPort = HiddifyClashPort <= 65533 ? HiddifyClashPort + 2 : HiddifyClashPort - 2;
         }
 
         public string SerializeIni()
@@ -221,6 +233,10 @@ namespace VpnWatchdog
             sb.AppendLine("ServiceMode=" + (HiddifyService == HiddifyServiceMode.Tun ? "tun" : "system-proxy"));
             sb.AppendLine("MixedPort=" + HiddifyMixedPort.ToString(CultureInfo.InvariantCulture));
             sb.AppendLine("ClashPort=" + HiddifyClashPort.ToString(CultureInfo.InvariantCulture));
+            sb.AppendLine("ManagedMixedPort=" + HiddifyManagedMixedPort.ToString(CultureInfo.InvariantCulture));
+            sb.AppendLine("ManagedClashPort=" + HiddifyManagedClashPort.ToString(CultureInfo.InvariantCulture));
+            sb.AppendLine("SubUpdateRetries=" + SubUpdateRetries.ToString(CultureInfo.InvariantCulture));
+            sb.AppendLine("SubUpdateRetryDelayMs=" + SubUpdateRetryDelayMs.ToString(CultureInfo.InvariantCulture));
             sb.AppendLine("PinSingleNode=" + (PinSingleNode ? "1" : "0"));
             sb.AppendLine("MinNodeDwellSec=" + MinNodeDwellSec.ToString(CultureInfo.InvariantCulture));
             sb.AppendLine("MinSubDwellSec=" + MinSubDwellSec.ToString(CultureInfo.InvariantCulture));

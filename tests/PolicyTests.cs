@@ -368,6 +368,55 @@ class PolicyTests
                 }
             }
 
+            // 12. Port isolation, disconnected GUI failover escalation, proxy matching & sub cache preference
+            int pickedMix = HiddifyBackend.PickManagedPort(12334, 12334);
+            Check(pickedMix > 0 && pickedMix != 12334, "managed port never picks reserved GUI mixed port");
+            int pickedClash = HiddifyBackend.PickManagedPort(16756, 16756);
+            Check(pickedClash > 0 && pickedClash != 16756, "managed port never picks reserved GUI clash port");
+
+            Check(HiddifyBackend.ProxyServerMatchesPort("http://127.0.0.1:12336", 12336), "matches 127.0.0.1 exact port");
+            Check(HiddifyBackend.ProxyServerMatchesPort("socks=localhost:12336;http=localhost:12336", 12336), "matches localhost delimited port");
+            Check(!HiddifyBackend.ProxyServerMatchesPort("http://127.0.0.1:123360", 12336), "does not match prefix of longer port");
+            Check(!HiddifyBackend.ProxyServerMatchesPort("http://127.0.0.1:12334", 12336), "does not clear GUI proxy port");
+
+            WatchdogConfig portCfg = WatchdogConfig.Parse("[hiddify]\nMixedPort=12334\nClashPort=16756\nManagedMixedPort=12334\nManagedClashPort=16756\nSubUpdateRetries=4\nSubUpdateRetryDelayMs=750\n");
+            Check(portCfg.HiddifyManagedMixedPort == 12336 && portCfg.HiddifyManagedClashPort == 16758, "config collision guard separates managed ports from GUI ports");
+            Check(portCfg.SubUpdateRetries == 4 && portCfg.SubUpdateRetryDelayMs == 750, "config parses sub update retry settings");
+            WatchdogConfig portRe = WatchdogConfig.Parse(portCfg.SerializeIni());
+            Check(portRe.HiddifyManagedMixedPort == 12336 && portRe.HiddifyManagedClashPort == 16758 && portRe.SubUpdateRetries == 4 && portRe.SubUpdateRetryDelayMs == 750, "config round-trips managed ports & sub retries");
+
+            p = new Policy();
+            Snapshot guiOff = HidState(Tunnel.Disconnected, false, -1, false, "");
+            Decision dDisc1 = p.Evaluate(guiOff, 0, hcfg);
+            Check(dDisc1.Operation == Operation.None && dDisc1.Status == "Confirming Hiddify disconnected", "disconnected Hiddify confirms once before failover");
+            Decision dDisc2 = p.Evaluate(guiOff, 2, hcfg);
+            Check(dDisc2.Operation == Operation.HiddifySwitchSub, "disconnected Hiddify escalates directly to managed failover/sub switch");
+
+            WatchdogConfig guiOnlyCfg = new WatchdogConfig { HiddifyControl = HiddifyControlMode.Gui };
+            Decision dGuiOnly = new Policy().Evaluate(guiOff, 0, guiOnlyCfg);
+            Check(dGuiOnly.Operation == Operation.None && dGuiOnly.Status == "Hiddify GUI disconnected", "Gui control mode does not launch managed core when GUI is disconnected");
+
+            string tmpSubRoot = Path.Combine(Path.GetTempPath(), "VpnWatchdogSubPrefTest-" + Guid.NewGuid().ToString("N"));
+            try
+            {
+                string subsDir = Path.Combine(tmpSubRoot, "subs");
+                Directory.CreateDirectory(subsDir);
+                string cachedFile = Path.Combine(subsDir, "extra-1.json");
+                File.WriteAllText(cachedFile, "{\"outbounds\":[{\"type\":\"direct\"}]}");
+                WatchdogConfig subCfg = WatchdogConfig.Parse("[hiddify]\nAutoDiscoverProfiles=0\n[hiddify_subs]\nSub1=https://example.invalid/sub\n");
+                List<HiddifyProfileInfo> profs = HiddifyOptimizer.DiscoverProfiles("", "", subCfg, subsDir);
+                Check(profs.Count == 1 && profs[0].ConfigPath == cachedFile && profs[0].Url == "https://example.invalid/sub", "DiscoverProfiles prefers cached sub json while preserving URL");
+            }
+            finally { if (Directory.Exists(tmpSubRoot)) Directory.Delete(tmpSubRoot, true); }
+
+            using (Process me = Process.GetCurrentProcess())
+            {
+                string myExe = me.MainModule.FileName;
+                Check(string.Equals(Path.GetFullPath(ClaudeGuard.TryGetProcessImagePath(me.Id)), Path.GetFullPath(myExe), StringComparison.OrdinalIgnoreCase), "TryGetProcessImagePath matches current process executable");
+                Check(ClaudeGuard.IsProcessRunningInSession(me.ProcessName, myExe), "IsProcessRunningInSession finds current process in session");
+                Check(!ClaudeGuard.IsProcessRunningInSession(me.ProcessName, @"C:\nonexistent\other.exe"), "IsProcessRunningInSession rejects mismatched executable path");
+            }
+
             Console.WriteLine("PASS: " + checks + " checks passed (unit + safe process guard checks).");
             return 0;
         }
