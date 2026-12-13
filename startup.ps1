@@ -1,12 +1,16 @@
 param([switch]$Remove, [string]$ExePath = (Join-Path $env:LOCALAPPDATA 'VpnWatchdog\app\VpnWatchdog.exe'))
 $ErrorActionPreference = 'Stop'
-$shortcut = Join-Path ([Environment]::GetFolderPath('Startup')) 'Vpn Watchdog.lnk'
+$startupDir = [Environment]::GetFolderPath('Startup')
+$shortcut = Join-Path $startupDir 'VPN Watchdog.lnk'
+$legacyShortcut = Join-Path $startupDir 'Vpn Watchdog.lnk'
 if ($Remove) {
     if (Test-Path -LiteralPath $shortcut) { Remove-Item -LiteralPath $shortcut }
+    if (Test-Path -LiteralPath $legacyShortcut) { Remove-Item -LiteralPath $legacyShortcut }
     Write-Output 'Watchdog startup shortcut removed.'
     return
 }
 if (!(Test-Path -LiteralPath $ExePath)) { throw 'Install the watchdog first.' }
+if (Test-Path -LiteralPath $legacyShortcut) { Remove-Item -LiteralPath $legacyShortcut }
 $wsh = New-Object -ComObject WScript.Shell
 $link = $wsh.CreateShortcut($shortcut)
 $link.TargetPath = [IO.Path]::GetFullPath($ExePath)

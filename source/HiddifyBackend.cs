@@ -6,6 +6,7 @@ using System.IO;
 using System.Net.NetworkInformation;
 using System.Text;
 using System.Threading;
+using System.Threading.Tasks;
 using Microsoft.Win32;
 
 namespace VpnWatchdog
@@ -197,25 +198,41 @@ namespace VpnWatchdog
             ClashProxiesState proxies = HiddifyClient.GetProxies(ep.ClashHost, ep.ClashPort, ep.ClashSecret, 2000);
             if (!proxies.Ok || proxies.Nodes.Count == 0) return false;
 
-            string best = "";
-            int bestDelay = int.MaxValue;
             int limit = Math.Min(proxies.Nodes.Count, 12);
+            List<string> candidates = new List<string>();
             for (int i = 0; i < limit; i++)
             {
                 string node = proxies.Nodes[i].Name;
                 if (!string.IsNullOrEmpty(excludeNode) && string.Equals(node, excludeNode, StringComparison.Ordinal)) continue;
-                int d = HiddifyClient.TestNodeDelay(ep.ClashHost, ep.ClashPort, ep.ClashSecret, node, cfg.TestUrl, 3500);
-                if (d > 0 && d <= cfg.MaxHealthyDelayMs && d < bestDelay)
+                candidates.Add(node);
+            }
+
+            string best = "";
+            int bestDelay = int.MaxValue;
+            if (candidates.Count > 0)
+            {
+                Task<int>[] tasks = new Task<int>[candidates.Count];
+                for (int i = 0; i < candidates.Count; i++)
                 {
-                    bestDelay = d;
-                    best = node;
+                    string nodeName = candidates[i];
+                    tasks[i] = Task.Run(() => HiddifyClient.TestNodeDelay(ep.ClashHost, ep.ClashPort, ep.ClashSecret, nodeName, cfg.TestUrl, 2500));
+                }
+                Task.WaitAll(tasks, 4500);
+                for (int i = 0; i < candidates.Count; i++)
+                {
+                    int d = tasks[i].IsCompleted ? tasks[i].Result : -1;
+                    if (d > 0 && d <= cfg.MaxHealthyDelayMs && d < bestDelay)
+                    {
+                        bestDelay = d;
+                        best = candidates[i];
+                    }
                 }
             }
 
             // Fallback to excludeNode only if no alternative exists and it actually works.
             if (string.IsNullOrEmpty(best) && !string.IsNullOrEmpty(excludeNode))
             {
-                int d = HiddifyClient.TestNodeDelay(ep.ClashHost, ep.ClashPort, ep.ClashSecret, excludeNode, cfg.TestUrl, 3500);
+                int d = HiddifyClient.TestNodeDelay(ep.ClashHost, ep.ClashPort, ep.ClashSecret, excludeNode, cfg.TestUrl, 2500);
                 if (d > 0 && d <= cfg.MaxHealthyDelayMs)
                 {
                     bestDelay = d;
@@ -228,7 +245,13 @@ namespace VpnWatchdog
 
             if (!ep.HasTun && ep.MixedPort > 0)
             {
+                Thread.Sleep(250);
                 int e2e = HiddifyClient.ProbeViaProxy("127.0.0.1", ep.MixedPort, cfg.TestUrl, 4000);
+                if (e2e <= 0)
+                {
+                    Thread.Sleep(350);
+                    e2e = HiddifyClient.ProbeViaProxy("127.0.0.1", ep.MixedPort, cfg.TestUrl, 4000);
+                }
                 if (e2e <= 0) return false;
             }
 

@@ -379,7 +379,7 @@ namespace VpnWatchdog
             icon = new NotifyIcon
             {
                 Icon = amberIcon,
-                Text = "VPN watchdog: starting",
+                Text = "VPN Watchdog: starting",
                 ContextMenuStrip = menu,
                 Visible = true
             };
@@ -535,7 +535,7 @@ namespace VpnWatchdog
             pauseUtc = DateTime.UtcNow.AddMinutes(minutes);
             SavePause();
             log.Write(minutes == 15 ? "Paused for 15 minutes" : "Paused for 1 hour");
-            SetStatus("Paused", false, false);
+            SetStatus("Paused", "Paused", false, false);
             Schedule();
         }
 
@@ -592,18 +592,32 @@ namespace VpnWatchdog
             try { File.WriteAllText(lastCityPath, city, System.Text.Encoding.UTF8); } catch { }
         }
 
-        void SetStatus(string value, bool isProtected, bool isHardDown)
+        void SetStatus(string policyLabel, string uiDisplay, bool isProtected, bool isHardDown)
         {
-            string display = value == "Paused" ? "Paused until " + pauseUtc.ToLocalTime().ToString("HH:mm") : value;
+            string display = policyLabel == "Paused"
+                ? "Paused until " + pauseUtc.ToLocalTime().ToString("HH:mm")
+                : (string.IsNullOrEmpty(uiDisplay) ? policyLabel : uiDisplay);
             statusItem.Text = display;
-            string tip = "VPN watchdog: " + display;
+            string tip = "VPN Watchdog: " + display;
             icon.Text = tip.Length > 63 ? tip.Substring(0, 63) : tip;
-            if (value != lastStatus)
+            if (policyLabel != lastStatus)
             {
-                log.Write(value);
-                lastStatus = value;
+                log.Write(policyLabel);
+                lastStatus = policyLabel;
             }
             icon.Icon = isProtected ? greenIcon : isHardDown ? redIcon : amberIcon;
+        }
+
+        static string FormatUiStatus(Snapshot snap, Decision d)
+        {
+            if (snap != null && snap.IsProtected)
+            {
+                if (snap.Backend == VpnBackendKind.Hiddify && !string.IsNullOrEmpty(snap.PinnedNode) && snap.ActiveDelayMs > 0)
+                    return "Hiddify: " + snap.PinnedNode + " (" + snap.ActiveDelayMs + "ms)";
+                if (snap.Backend == VpnBackendKind.Windscribe && !string.IsNullOrEmpty(snap.City))
+                    return "Windscribe: " + snap.City + " (connected)";
+            }
+            return d != null ? d.Status : "";
         }
 
         VpnBackendKind ActiveBackend()
@@ -653,13 +667,13 @@ namespace VpnWatchdog
 
                 if (paused)
                 {
-                    SetStatus("Paused", snap.IsProtected, false);
+                    SetStatus("Paused", "Paused", snap.IsProtected, false);
                     return;
                 }
 
                 bool secondaryInstalled = active == VpnBackendKind.Hiddify ? windscribe.Installed : hiddify.Installed;
                 Decision d = policy.Evaluate(snap, Now, cfg, secondaryInstalled);
-                SetStatus(d.Status, snap.IsProtected, snap.IsHardDown);
+                SetStatus(d.Status, FormatUiStatus(snap, d), snap.IsProtected, snap.IsHardDown);
 
                 if (d.Notify)
                     icon.ShowBalloonTip(10000, "VPN Watchdog needs attention", d.Status + ".", ToolTipIcon.Warning);
@@ -734,7 +748,7 @@ namespace VpnWatchdog
             catch
             {
                 log.Write("Check unavailable; will retry");
-                SetStatus("Check unavailable", false, true);
+                SetStatus("Check unavailable", "Check unavailable", false, true);
             }
             finally
             {

@@ -10,7 +10,7 @@ if (Test-Path -LiteralPath $exe) {
         if (!$process.WaitForExit(10000)) { throw 'Close the watchdog tray app before uninstalling.' }
     }
 }
-$shortcut = Join-Path ([Environment]::GetFolderPath('Startup')) 'Vpn Watchdog.lnk'
+$shortcut = Join-Path ([Environment]::GetFolderPath('Startup')) 'VPN Watchdog.lnk'
 if (Test-Path -LiteralPath $shortcut) { Remove-Item -LiteralPath $shortcut }
 if (Test-Path -LiteralPath $root) {
     if ((Get-Item -LiteralPath $root).Attributes -band [IO.FileAttributes]::ReparsePoint) { throw 'Refusing to recursively remove a redirected installation directory.' }

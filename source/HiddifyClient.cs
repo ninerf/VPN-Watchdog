@@ -228,6 +228,7 @@ namespace VpnWatchdog
                 HttpWebRequest req = (HttpWebRequest)WebRequest.Create(testUrl);
                 req.Method = "GET";
                 req.Proxy = new WebProxy(proxyHost, proxyPort);
+                req.KeepAlive = false;
                 req.AllowAutoRedirect = false;
                 req.Timeout = timeoutMs;
                 req.ReadWriteTimeout = timeoutMs;
@@ -252,6 +253,7 @@ namespace VpnWatchdog
                 HttpWebRequest req = (HttpWebRequest)WebRequest.Create(testUrl);
                 req.Method = "GET";
                 req.Proxy = null;
+                req.KeepAlive = false;
                 req.AllowAutoRedirect = false;
                 req.Timeout = timeoutMs;
                 req.ReadWriteTimeout = timeoutMs;

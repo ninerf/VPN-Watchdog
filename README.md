@@ -1,6 +1,6 @@
 # VPN Watchdog (Hiddify + Windscribe + Claude Guard)
 
-> Unofficial community tool. Not affiliated with or endorsed by Hiddify or Windscribe Limited.
+> Repository: `ninerf/VPN-Watchdog` (expanded from Windscribe Watchdog). Unofficial community tool; not affiliated with or endorsed by Hiddify or Windscribe Limited.
 
 Lightweight Windows tray watchdog built on `.NET Framework 4.8` and Windows Forms (`app\VpnWatchdog.exe`, zero bundled runtime, no administrator elevation required). Supports **Hiddify (v5.9.15)** and **Windscribe**, lets you switch your active VPN directly from the tray/config/CLI, prevents rapid Hiddify IP rotation, probes subscriptions & anti-DPI settings in isolated background workers, and stops Claude tasks whenever the VPN is not verified active.
 
