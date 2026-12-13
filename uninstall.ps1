@@ -4,10 +4,15 @@ $intendedRoot = Join-Path $env:LOCALAPPDATA 'VpnWatchdog'
 $root = [IO.Path]::GetFullPath($intendedRoot).TrimEnd('\')
 if ($root -ne ([IO.Path]::GetFullPath($env:LOCALAPPDATA).TrimEnd('\') + '\VpnWatchdog')) { throw 'Unexpected uninstall path.' }
 $exe = Join-Path $root 'app\VpnWatchdog.exe'
-if (Test-Path -LiteralPath $exe) {
+$selfSession = (Get-Process -Id $PID).SessionId
+$running = @(Get-Process VpnWatchdog -ErrorAction SilentlyContinue | Where-Object { $_.SessionId -eq $selfSession })
+if ($running.Count -gt 0 -and (Test-Path -LiteralPath $exe)) {
     Start-Process -FilePath $exe -ArgumentList '--exit' -WindowStyle Hidden -Wait
-    foreach ($process in (Get-Process VpnWatchdog -ErrorAction SilentlyContinue)) {
-        if (!$process.WaitForExit(10000)) { throw 'Close the watchdog tray app before uninstalling.' }
+    foreach ($process in $running) {
+        if (!$process.WaitForExit(5000)) {
+            Stop-Process -Id $process.Id -Force -ErrorAction SilentlyContinue
+            if (!$process.WaitForExit(5000)) { throw 'Close the watchdog tray app before uninstalling.' }
+        }
     }
 }
 $shortcut = Join-Path ([Environment]::GetFolderPath('Startup')) 'VPN Watchdog.lnk'

@@ -7,6 +7,7 @@ using System.Globalization;
 using System.IO;
 using System.Net.NetworkInformation;
 using System.Runtime.InteropServices;
+using System.Security.AccessControl;
 using System.Security.Principal;
 using System.Threading;
 using System.Threading.Tasks;
@@ -97,7 +98,7 @@ namespace VpnWatchdog
             }
 
             bool created;
-            using (Mutex mutex = new Mutex(true, Prefix + ".instance", out created))
+            using (Mutex mutex = CreateUserMutex(Prefix + ".instance", out created))
             {
                 if (!created) return 0;
                 string dataDir = GetDataDir();
@@ -120,6 +121,41 @@ namespace VpnWatchdog
                 {
                     try { mutex.ReleaseMutex(); } catch { }
                 }
+            }
+        }
+
+        internal static Mutex CreateUserMutex(string name, out bool created)
+        {
+            try
+            {
+                SecurityIdentifier user = WindowsIdentity.GetCurrent().User;
+                MutexSecurity sec = new MutexSecurity();
+                sec.AddAccessRule(new MutexAccessRule(user, MutexRights.FullControl, AccessControlType.Allow));
+                sec.AddAccessRule(new MutexAccessRule(new SecurityIdentifier(WellKnownSidType.LocalSystemSid, null), MutexRights.FullControl, AccessControlType.Allow));
+                sec.AddAccessRule(new MutexAccessRule(new SecurityIdentifier(WellKnownSidType.BuiltinAdministratorsSid, null), MutexRights.FullControl, AccessControlType.Allow));
+                return new Mutex(true, name, out created, sec);
+            }
+            catch
+            {
+                return new Mutex(true, name, out created);
+            }
+        }
+
+        public static EventWaitHandle CreateUserEvent(string name)
+        {
+            bool created;
+            try
+            {
+                SecurityIdentifier user = WindowsIdentity.GetCurrent().User;
+                EventWaitHandleSecurity sec = new EventWaitHandleSecurity();
+                sec.AddAccessRule(new EventWaitHandleAccessRule(user, EventWaitHandleRights.FullControl, AccessControlType.Allow));
+                sec.AddAccessRule(new EventWaitHandleAccessRule(new SecurityIdentifier(WellKnownSidType.LocalSystemSid, null), EventWaitHandleRights.FullControl, AccessControlType.Allow));
+                sec.AddAccessRule(new EventWaitHandleAccessRule(new SecurityIdentifier(WellKnownSidType.BuiltinAdministratorsSid, null), EventWaitHandleRights.FullControl, AccessControlType.Allow));
+                return new EventWaitHandle(false, EventResetMode.AutoReset, name, out created, sec);
+            }
+            catch
+            {
+                return new EventWaitHandle(false, EventResetMode.AutoReset, name);
             }
         }
 
@@ -338,6 +374,7 @@ namespace VpnWatchdog
             LoadLastCity();
 
             dispatcher.CreateControl();
+            if (dispatcher.Handle == IntPtr.Zero) throw new InvalidOperationException("Dispatcher handle failed");
             LoadPause();
 
             greenIcon = CreateStatusIcon(Color.FromArgb(30, 158, 82));
@@ -399,7 +436,7 @@ namespace VpnWatchdog
             for (int i = 0; i < commands.Length; i++)
             {
                 string command = commands[i];
-                signals[i] = new EventWaitHandle(false, EventResetMode.AutoReset, Program.Prefix + command);
+                signals[i] = Program.CreateUserEvent(Program.Prefix + command);
                 waits[i] = ThreadPool.RegisterWaitForSingleObject(signals[i], (s, t) => Dispatch(() => ControlCommand(command)), null, Timeout.Infinite, false);
             }
 

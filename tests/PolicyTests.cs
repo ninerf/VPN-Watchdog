@@ -2,6 +2,8 @@ using System;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.IO;
+using System.Security.AccessControl;
+using System.Security.Principal;
 using System.Threading;
 using VpnWatchdog;
 
@@ -346,6 +348,25 @@ class PolicyTests
                     Check(new FileInfo(file).Length < 131300, "rotation file size");
             }
             finally { if (Directory.Exists(logDir)) Directory.Delete(logDir, true); }
+
+            // 11. IPC user-SID ACL regression test
+            string evtName = @"Global\VpnWatchdog.Test-" + Guid.NewGuid().ToString("N");
+            using (EventWaitHandle createdEvt = Program.CreateUserEvent(evtName))
+            {
+                SecurityIdentifier userSid = WindowsIdentity.GetCurrent().User;
+                bool hasUserRule = false;
+                foreach (EventWaitHandleAccessRule rule in createdEvt.GetAccessControl().GetAccessRules(true, false, typeof(SecurityIdentifier)))
+                {
+                    if (rule.IdentityReference.Equals(userSid) && rule.AccessControlType == AccessControlType.Allow)
+                        hasUserRule = true;
+                }
+                Check(hasUserRule, "ipc event grants explicit user SID access");
+                using (EventWaitHandle openedEvt = EventWaitHandle.OpenExisting(evtName))
+                {
+                    openedEvt.Set();
+                    Check(createdEvt.WaitOne(1000), "ipc event open and signal works");
+                }
+            }
 
             Console.WriteLine("PASS: " + checks + " checks passed (unit + safe process guard checks).");
             return 0;
